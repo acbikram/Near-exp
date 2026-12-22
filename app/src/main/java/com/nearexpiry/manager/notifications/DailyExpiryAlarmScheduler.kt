@@ -39,7 +39,6 @@ object DailyExpiryAlarmScheduler {
         WorkManager.getInstance(appContext).cancelUniqueWork(ExpiryNotificationWorker.WORK_NAME)
         val alarmManager = appContext.getSystemService(AlarmManager::class.java) ?: return
         cancelLegacyAlarm(alarmManager, appContext)
-        cancelTierAlarms(alarmManager, appContext)
 
         val now = LocalDateTime.now()
         val todayAtEight = now.toLocalDate().atTime(8, 0)
@@ -48,27 +47,44 @@ object DailyExpiryAlarmScheduler {
 
         when {
             now.isBefore(todayAtEight) -> {
-                scheduleAlarm(alarmManager, toMillis(todayAtEight), tierPendingIntent(appContext, TODAY_TIER))
-                scheduleAlarm(alarmManager, toMillis(todayAtEightFifteen), tierPendingIntent(appContext, THREE_DAY_TIER))
-                scheduleAlarm(alarmManager, toMillis(todayAtEightThirty), tierPendingIntent(appContext, SEVEN_DAY_TIER))
+                scheduleTier(alarmManager, appContext, TODAY_TIER, todayAtEight)
+                scheduleTier(alarmManager, appContext, THREE_DAY_TIER, todayAtEightFifteen)
+                scheduleTier(alarmManager, appContext, SEVEN_DAY_TIER, todayAtEightThirty)
             }
             now.isBefore(todayAtEightFifteen) -> {
-                // Today's 8:00 wave has already fired; retain the upcoming two.
-                scheduleAlarm(alarmManager, toMillis(todayAtEightFifteen), tierPendingIntent(appContext, THREE_DAY_TIER))
-                scheduleAlarm(alarmManager, toMillis(todayAtEightThirty), tierPendingIntent(appContext, SEVEN_DAY_TIER))
+                // Do not cancel a deferred 8:00 AM alarm on Android 13+ when
+                // exact-alarm permission is off; only refresh the upcoming two.
+                scheduleTier(alarmManager, appContext, THREE_DAY_TIER, todayAtEightFifteen)
+                scheduleTier(alarmManager, appContext, SEVEN_DAY_TIER, todayAtEightThirty)
             }
             now.isBefore(todayAtEightThirty) -> {
-                // Keep the final quiet seven-day reminder when the app is opened
-                // between the first two alert stages.
-                scheduleAlarm(alarmManager, toMillis(todayAtEightThirty), tierPendingIntent(appContext, SEVEN_DAY_TIER))
+                // Keep any deferred earlier tiers; refresh the upcoming 8:30 stage.
+                scheduleTier(alarmManager, appContext, SEVEN_DAY_TIER, todayAtEightThirty)
             }
-            else -> {
-                val tomorrowAtEight = todayAtEight.plusDays(1)
-                scheduleAlarm(alarmManager, toMillis(tomorrowAtEight), tierPendingIntent(appContext, TODAY_TIER))
-                scheduleAlarm(alarmManager, toMillis(tomorrowAtEight.plusMinutes(15)), tierPendingIntent(appContext, THREE_DAY_TIER))
-                scheduleAlarm(alarmManager, toMillis(tomorrowAtEight.plusMinutes(30)), tierPendingIntent(appContext, SEVEN_DAY_TIER))
-            }
+            else -> scheduleTomorrow(appContext)
         }
+    }
+
+    /** Explicitly schedules tomorrow's 8:00 / 8:15 / 8:30 AM sequence. */
+    fun scheduleTomorrow(context: Context) {
+        val appContext = context.applicationContext
+        val alarmManager = appContext.getSystemService(AlarmManager::class.java) ?: return
+        cancelLegacyAlarm(alarmManager, appContext)
+        val tomorrowAtEight = LocalDateTime.now().toLocalDate().plusDays(1).atTime(8, 0)
+        scheduleTier(alarmManager, appContext, TODAY_TIER, tomorrowAtEight)
+        scheduleTier(alarmManager, appContext, THREE_DAY_TIER, tomorrowAtEight.plusMinutes(15))
+        scheduleTier(alarmManager, appContext, SEVEN_DAY_TIER, tomorrowAtEight.plusMinutes(30))
+    }
+
+    private fun scheduleTier(
+        alarmManager: AlarmManager,
+        context: Context,
+        daysLeft: Int,
+        at: LocalDateTime
+    ) {
+        val pi = tierPendingIntent(context, daysLeft)
+        alarmManager.cancel(pi)
+        scheduleAlarm(alarmManager, toMillis(at), pi)
     }
 
     /** Whether Android will currently permit precise alarms. */

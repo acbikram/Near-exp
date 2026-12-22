@@ -59,8 +59,9 @@ object AppUpdater {
         currentVersionCode: Long,
         currentVersionName: String
     ): CheckResult = withContext(Dispatchers.IO) {
+        var conn: HttpURLConnection? = null
         try {
-            val conn = (URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
+            conn = (URL(LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 setRequestProperty("Accept", "application/vnd.github+json")
                 setRequestProperty("User-Agent", "NearExpiry-Updater")
@@ -69,7 +70,10 @@ object AppUpdater {
             }
             val code = conn.responseCode
             if (code == 404) return@withContext CheckResult.NoRelease
-            if (code != 200) return@withContext CheckResult.Error("GitHub returned HTTP $code")
+            if (code != 200) {
+                runCatching { conn.errorStream?.close() }
+                return@withContext CheckResult.Error("GitHub returned HTTP $code")
+            }
 
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             val json = JSONObject(body)
@@ -121,8 +125,12 @@ object AppUpdater {
             } else {
                 CheckResult.UpToDate
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             CheckResult.Error(e.message ?: "Update check failed")
+        } finally {
+            conn?.disconnect()
         }
     }
 
@@ -136,49 +144,96 @@ object AppUpdater {
 
     /** Compares dotted version names (e.g. "1.3" vs "1.2"). Returns >0 if a>b. */
     fun compareVersionNames(a: String, b: String): Int {
-        val pa = a.split(".").mapNotNull { it.toIntOrNull() }
-        val pb = b.split(".").mapNotNull { it.toIntOrNull() }
+        val coreA = a.substringBefore("-").substringBefore("+")
+        val coreB = b.substringBefore("-").substringBefore("+")
+        val pa = coreA.split(".").map { it.toIntOrNull() ?: 0 }
+        val pb = coreB.split(".").map { it.toIntOrNull() ?: 0 }
         val n = maxOf(pa.size, pb.size)
         for (i in 0 until n) {
             val x = pa.getOrElse(i) { 0 }
             val y = pb.getOrElse(i) { 0 }
             if (x != y) return x - y
         }
-        return 0
+        val preA = a.substringAfter("-", "")
+        val preB = b.substringAfter("-", "")
+        return when {
+            preA.isEmpty() && preB.isNotEmpty() -> 1
+            preA.isNotEmpty() && preB.isEmpty() -> -1
+            else -> preA.compareTo(preB)
+        }
     }
 
     private const val APK_DIR = "updates"
+    private val SAFE_VERSION_RE = Regex("^[A-Za-z0-9._-]+$")
 
     private fun updatesDir(context: Context): File =
         File(context.cacheDir, APK_DIR).apply { mkdirs() }
 
+    private fun sanitizeVersionName(versionName: String): String {
+        val trimmed = versionName.trim()
+        require(trimmed.isNotEmpty() && !trimmed.contains("..") && SAFE_VERSION_RE.matches(trimmed)) {
+            "Invalid update version name"
+        }
+        return trimmed
+    }
+
     /** Versioned filename so we can tell which version a stored APK is. */
-    private fun apkFileFor(context: Context, versionName: String): File =
-        File(updatesDir(context), "near-expiry-$versionName.apk")
+    private fun apkFileFor(context: Context, versionName: String): File {
+        val safe = sanitizeVersionName(versionName)
+        val dir = updatesDir(context)
+        val file = File(dir, "near-expiry-$safe.apk")
+        check(file.canonicalFile.parentFile == dir.canonicalFile) {
+            "Invalid update APK path"
+        }
+        return file
+    }
+
+    @Suppress("DEPRECATION")
+    private fun isValidApkArchive(context: Context, file: File): Boolean {
+        if (!file.isFile || file.length() <= 0L) return false
+        val info = runCatching {
+            context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+        }.getOrNull() ?: return false
+        return info.packageName == context.packageName
+    }
 
     /**
      * Returns the already-downloaded APK for [versionName] if it exists and is
-     * non-empty, else null. Lets the UI show "Install" instead of re-downloading.
+     * a valid APK for this package, else null.
      */
-    fun downloadedApk(context: Context, versionName: String): File? =
-        apkFileFor(context, versionName).takeIf { it.exists() && it.length() > 0 }
+    fun downloadedApk(context: Context, versionName: String): File? {
+        val file = runCatching { apkFileFor(context, versionName) }.getOrNull() ?: return null
+        if (!file.exists()) return null
+        return if (isValidApkArchive(context, file)) {
+            file
+        } else {
+            file.delete()
+            null
+        }
+    }
 
     /**
      * Deletes stored update APKs that are no longer useful — specifically any
-     * whose version is the same as or older than [currentVersionName] (they've
-     * already been installed, or are obsolete). APKs for a *newer* version are
-     * kept so the user can tap "Install" without re-downloading.
-     *
-     * This is how we approximate "delete after install" — Android gives no
-     * reliable install-finished callback, so we clean up on the next launch:
-     * if the user installed the update, this launch IS that new version and the
-     * matching APK is now "same version" → deleted.
+     * whose versionCode (or versionName if archive metadata is unavailable) is
+     * the same as or older than the running build.
      */
-    fun cleanupInstalledApks(context: Context, currentVersionName: String) {
+    @Suppress("DEPRECATION")
+    fun cleanupInstalledApks(
+        context: Context,
+        currentVersionName: String,
+        currentVersionCode: Long = com.nearexpiry.manager.BuildConfig.VERSION_CODE.toLong()
+    ) {
         updatesDir(context).listFiles()?.forEach { f ->
             if (!f.name.endsWith(".apk")) return@forEach
-            val v = f.name.removePrefix("near-expiry-").removeSuffix(".apk")
-            if (compareVersionNames(v, currentVersionName) <= 0) f.delete()
+            val archiveCode = runCatching {
+                context.packageManager.getPackageArchiveInfo(f.absolutePath, 0)?.longVersionCode
+            }.getOrNull()
+            if (archiveCode != null) {
+                if (archiveCode <= currentVersionCode) f.delete()
+            } else {
+                val v = f.name.removePrefix("near-expiry-").removeSuffix(".apk")
+                if (compareVersionNames(v, currentVersionName) <= 0) f.delete()
+            }
         }
     }
 
@@ -187,7 +242,7 @@ object AppUpdater {
      * (pass null to delete all).
      */
     fun cleanupOldApks(context: Context, keepVersionName: String?) {
-        val keep = keepVersionName?.let { apkFileFor(context, it).name }
+        val keep = keepVersionName?.let { runCatching { apkFileFor(context, it).name }.getOrNull() }
         updatesDir(context).listFiles()?.forEach { f ->
             if (f.name.endsWith(".apk") && f.name != keep) f.delete()
         }
@@ -208,56 +263,78 @@ object AppUpdater {
             onProgress(1f)
             return@withContext it
         }
-        val conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
-            setRequestProperty("User-Agent", "NearExpiry-Updater")
-            connectTimeout = 20000
-            readTimeout = 60000
-            instanceFollowRedirects = true
-        }
-        conn.connect()
-        if (conn.responseCode !in 200..299) {
-            throw IllegalStateException("Download failed: HTTP ${conn.responseCode}")
-        }
-        val total = conn.contentLengthLong.takeIf { it > 0 } ?: -1L
-
-        // Download to a .part file first, then rename — so a half-finished
-        // download is never mistaken for a complete one.
         val target = apkFileFor(context, versionName)
         val part = File(target.path + ".part")
         if (part.exists()) part.delete()
 
-        conn.inputStream.use { input ->
-            part.outputStream().use { output ->
-                val buf = ByteArray(64 * 1024)
-                var downloaded = 0L
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    output.write(buf, 0, n)
-                    downloaded += n
-                    if (total > 0) onProgress(downloaded.toFloat() / total)
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+                setRequestProperty("User-Agent", "NearExpiry-Updater")
+                connectTimeout = 20000
+                readTimeout = 60000
+                instanceFollowRedirects = true
+            }
+            conn.connect()
+            if (conn.responseCode !in 200..299) {
+                runCatching { conn.errorStream?.close() }
+                throw IllegalStateException("Download failed: HTTP ${conn.responseCode}")
+            }
+            val total = conn.contentLengthLong.takeIf { it > 0 } ?: -1L
+
+            var downloaded = 0L
+            conn.inputStream.use { input ->
+                part.outputStream().use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        output.write(buf, 0, n)
+                        downloaded += n
+                        if (total > 0) onProgress(downloaded.toFloat() / total)
+                    }
                 }
             }
-        }
-        if (part.length() <= 0L) {
+            if (downloaded <= 0L || part.length() <= 0L) {
+                part.delete()
+                throw IllegalStateException("Downloaded APK is empty")
+            }
+            if (total > 0L && downloaded != total) {
+                part.delete()
+                throw IllegalStateException("Downloaded APK is incomplete ($downloaded/$total bytes)")
+            }
+            if (!isValidApkArchive(context, part)) {
+                part.delete()
+                throw IllegalStateException("Downloaded APK is invalid or corrupted")
+            }
+            if (target.exists() && !target.delete()) {
+                part.delete()
+                throw IllegalStateException("Could not replace the cached update APK")
+            }
+            // File.renameTo can fail silently on some filesystems; never report a
+            // successful download unless the completed APK is actually in place.
+            if (!part.renameTo(target)) {
+                try {
+                    part.copyTo(target, overwrite = true)
+                } catch (e: Exception) {
+                    target.delete()
+                    throw e
+                } finally {
+                    if (!part.delete()) part.deleteOnExit()
+                }
+            }
+            if (!isValidApkArchive(context, target)) {
+                target.delete()
+                throw IllegalStateException("Downloaded APK could not be saved")
+            }
+            onProgress(1f)
+            target
+        } catch (e: Exception) {
             part.delete()
-            throw IllegalStateException("Downloaded APK is empty")
+            throw e
+        } finally {
+            conn?.disconnect()
         }
-        if (target.exists() && !target.delete()) {
-            part.delete()
-            throw IllegalStateException("Could not replace the cached update APK")
-        }
-        // File.renameTo can fail silently on some filesystems; never report a
-        // successful download unless the completed APK is actually in place.
-        if (!part.renameTo(target)) {
-            part.copyTo(target, overwrite = true)
-            if (!part.delete()) part.deleteOnExit()
-        }
-        if (!target.isFile || target.length() <= 0L) {
-            throw IllegalStateException("Downloaded APK could not be saved")
-        }
-        onProgress(1f)
-        target
     }
 
     /** Launches the system installer for an already-downloaded [apkFile]. */

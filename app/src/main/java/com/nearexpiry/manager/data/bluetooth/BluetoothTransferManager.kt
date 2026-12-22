@@ -48,6 +48,7 @@ class BluetoothTransferManager @Inject constructor(
         withContext(Dispatchers.IO) {
             try {
                 check(hasBluetoothPermission()) { "Bluetooth permission required" }
+                model.validate().getOrThrow()
                 withTimeout(SOCKET_TIMEOUT_MS.toLong()) {
                     val adapter = BluetoothAdapter.getDefaultAdapter()
                         ?: error("Bluetooth is not available on this device")
@@ -101,14 +102,15 @@ class BluetoothTransferManager @Inject constructor(
                             runCatching { socket.close() }
                         }
                         val payload = readFrame(socket.inputStream)
-                        // Tell the sender the full frame arrived before it
-                        // closes its end — see the matching comment in send().
+                        val decoded = json.decodeFromString(ProjectTransferModel.serializer(), payload)
+                        decoded.validate().getOrThrow()
+                        // Acknowledge only after decoding and validating so the
+                        // sender never sees success when the payload was invalid.
                         writeAck(socket.outputStream)
-                        json.decodeFromString(ProjectTransferModel.serializer(), payload)
+                        decoded
                     }
                 }
             }
-            model.validate().getOrThrow()
             Result.success(model)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -172,12 +174,13 @@ class BluetoothTransferManager @Inject constructor(
                             runCatching { socket.close() }
                         }
                         val payload = readFrame(socket.inputStream)
+                        val decoded = json.decodeFromString(CatalogTransferModel.serializer(), payload)
+                        decoded.validate().getOrThrow()
                         writeAck(socket.outputStream)
-                        json.decodeFromString(CatalogTransferModel.serializer(), payload)
+                        decoded
                     }
                 }
             }
-            model.validate().getOrThrow()
             Result.success(model)
         } catch (cancelled: CancellationException) {
             throw cancelled

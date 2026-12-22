@@ -64,16 +64,26 @@ object LocalFileServer {
                 val buf = ByteArray(2048)
                 val deadline = System.currentTimeMillis() + timeoutMs
                 while (System.currentTimeMillis() < deadline) {
+                    val remaining = (deadline - System.currentTimeMillis()).toInt()
+                    if (remaining <= 0) break
+                    sock.soTimeout = remaining
                     try {
                         val reply = DatagramPacket(buf, buf.size)
                         sock.receive(reply)
+                        val senderIp = reply.address?.hostAddress?.takeIf { it.isNotBlank() } ?: continue
                         val text = String(buf, 0, reply.length, Charsets.UTF_8)
-                        val json = JSONObject(text)
+                        val json = try {
+                            JSONObject(text)
+                        } catch (_: org.json.JSONException) {
+                            continue
+                        }
+                        val port = json.optInt("port", TCP_PORT)
+                        if (port !in 1_024..65_535) continue
                         results.add(
                             PcInfo(
-                                name = json.optString("name", "PC"),
-                                ip = json.optString("ip", reply.address.hostAddress ?: ""),
-                                port = json.optInt("port", TCP_PORT)
+                                name = json.optString("name", "PC").ifBlank { "PC" },
+                                ip = senderIp,
+                                port = port
                             )
                         )
                     } catch (_: IOException) {
@@ -89,35 +99,20 @@ object LocalFileServer {
     }
 
     /**
-     * Pulls the product catalog (.db) using the PTAGGDB1 protocol. When
-     * [deviceToken] is supplied, PTAGAUTH + token precedes PTAGGDB1; when it is
-     * null, the exact pre-pairing legacy frame is retained.
+     * Pulls the product catalog (.db) using the PTAGGDB2/PTAGGDB1 protocol. When
+     * [deviceToken] is supplied, PTAGAUTH + token precedes the request; paired
+     * pulls never silently downgrade to unauthenticated requests.
      */
     suspend fun pullCatalogDb(
         pc: PcInfo,
         deviceToken: String? = null,
         onProgress: (bytesReceived: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): ByteArray = withContext(Dispatchers.IO) {
-        // Price_Tag_Final 2.12.64 serves PTAGGDB2 as:
-        // rawSize(4 BE) + gzipSize(4 BE) + gzip bytes. Older builds serve
-        // PTAGGDB1 as rawSize(4 BE) + raw SQLite bytes. Try the current
-        // protocol first, then reconnect and fall back to the legacy frame.
         var modernFailure: Exception? = null
         try {
             return@withContext pullCatalogGzip(pc, deviceToken, onProgress)
         } catch (e: Exception) {
             modernFailure = e
-        }
-        // Pairing is optional in the PC receiver by default. An old saved
-        // credential can therefore be rejected even though the PC accepts
-        // the normal catalog request. Retry the current protocol unpaired
-        // before falling back to the legacy frame.
-        if (deviceToken != null) {
-            try {
-                return@withContext pullCatalogGzip(pc, null, onProgress)
-            } catch (_: Exception) {
-                // Continue with the legacy attempt below.
-            }
         }
         try {
             return@withContext pullCatalogLegacy(pc, deviceToken, onProgress)
@@ -127,6 +122,16 @@ object LocalFileServer {
                 legacy
             )
         }
+    }
+
+    private fun readErrorJson(firstHeader: ByteArray, input: java.io.InputStream): String {
+        val errorBytes = ByteArrayOutputStream().apply { write(firstHeader) }
+        val one = ByteArray(1)
+        while (errorBytes.size() < 4096 && input.read(one) == 1) {
+            errorBytes.write(one)
+            if (one[0] == '\n'.code.toByte()) break
+        }
+        return errorBytes.toString(Charsets.UTF_8.name()).trim()
     }
 
     private fun pullCatalogGzip(
@@ -140,13 +145,7 @@ object LocalFileServer {
             val input = sock.getInputStream()
             val firstHeader = readFully(input, 4)
             if (firstHeader[0].toInt().toChar() == '{') {
-                val errorBytes = ByteArrayOutputStream().apply { write(firstHeader) }
-                val one = ByteArray(1)
-                while (errorBytes.size() < 4096 && input.read(one) == 1) {
-                    errorBytes.write(one)
-                    if (one[0] == '\n'.code.toByte()) break
-                }
-                throw IOException("PC rejected catalog request: ${errorBytes.toString(Charsets.UTF_8.name()).trim()}")
+                throw IOException("PC rejected catalog request: ${readErrorJson(firstHeader, input)}")
             }
             val rawSize = decodeBigEndianInt(firstHeader)
             val compressedSize = decodeBigEndianInt(readFully(input, 4))
@@ -154,14 +153,16 @@ object LocalFileServer {
                 throw IOException("Invalid GDB2 catalog sizes: raw=$rawSize compressed=$compressedSize")
             }
             val compressed = readFully(input, compressedSize)
-            val result = ByteArrayOutputStream(rawSize)
+            val result = ByteArrayOutputStream(minOf(rawSize, 1_048_576))
             GZIPInputStream(ByteArrayInputStream(compressed)).use { gzip ->
                 val buffer = ByteArray(65_536)
                 while (true) {
                     val n = gzip.read(buffer)
                     if (n < 0) break
+                    if (result.size().toLong() + n > MAX_CATALOG_BYTES) {
+                        throw IOException("Catalog exceeds size limit")
+                    }
                     result.write(buffer, 0, n)
-                    if (result.size() > MAX_CATALOG_BYTES) throw IOException("Catalog exceeds size limit")
                     onProgress(result.size().toLong(), rawSize.toLong())
                 }
             }
@@ -178,12 +179,16 @@ object LocalFileServer {
             val output = DataOutputStream(sock.getOutputStream())
             writeRequestStart(output, deviceToken, MAGIC_GDB1)
             output.flush()
-            val totalLen = decodeBigEndianInt(readFully(sock.getInputStream(), 4))
+            val input = sock.getInputStream()
+            val firstHeader = readFully(input, 4)
+            if (firstHeader[0].toInt().toChar() == '{') {
+                throw IOException("PC rejected catalog request: ${readErrorJson(firstHeader, input)}")
+            }
+            val totalLen = decodeBigEndianInt(firstHeader)
             if (totalLen !in 1..MAX_CATALOG_BYTES) {
                 throw IOException("Invalid legacy catalog size received from PC: $totalLen")
             }
-            val input = sock.getInputStream()
-            val bytes = ByteArrayOutputStream(totalLen)
+            val bytes = ByteArrayOutputStream(minOf(totalLen, 1_048_576))
             val buffer = ByteArray(65_536)
             while (bytes.size() < totalLen) {
                 val n = input.read(buffer, 0, minOf(buffer.size, totalLen - bytes.size()))

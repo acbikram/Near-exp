@@ -15,6 +15,7 @@ import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.nearexpiry.manager.R
 import com.nearexpiry.manager.utils.AppUpdater
+import kotlinx.coroutines.CancellationException
 
 /**
  * Downloads an app-update APK in the background, with a visible progress
@@ -39,11 +40,20 @@ class UpdateDownloadWorker(
         val apkUrl = inputData.getString(KEY_APK_URL) ?: return Result.failure()
         val versionName = inputData.getString(KEY_VERSION_NAME) ?: return Result.failure()
 
+        NotificationHelper.createChannels(applicationContext)
         // The download's own progress notification takes over from here —
         // clear the "Update Available" one immediately so they don't sit
         // side by side.
         NotificationHelper.cancelUpdateAvailableNotification(applicationContext)
-        setForeground(foregroundInfo(0))
+        try {
+            setForeground(foregroundInfo(0))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Android 12+ may forbid starting a foreground service from a
+            // deferred background worker. Continue best-effort instead of
+            // crashing the worker uncaught.
+        }
 
         var lastNotifiedPercent = -1
         return try {
@@ -69,6 +79,10 @@ class UpdateDownloadWorker(
                 postCompleteNotification(versionName)
             }
             Result.success(workDataOf(KEY_VERSION_NAME to versionName))
+        } catch (e: CancellationException) {
+            // Don't post a spurious "Update failed" notification or race with
+            // a replacement download's progress bar.
+            throw e
         } catch (e: Exception) {
             applicationContext.getSystemService(android.app.NotificationManager::class.java)
                 .cancel(PROGRESS_NOTIF_ID)
@@ -98,11 +112,16 @@ class UpdateDownloadWorker(
             .build()
 
     private fun postCompleteNotification(versionName: String) {
-        val installIntent = Intent(applicationContext, UpdateInstallReceiver::class.java).apply {
-            action = UpdateInstallReceiver.ACTION_INSTALL
-            putExtra(UpdateInstallReceiver.EXTRA_VERSION_NAME, versionName)
+        // Launch MainActivity directly so Android 12–15 notification
+        // trampoline restrictions never block "Install Now".
+        val installIntent = Intent(
+            applicationContext,
+            com.nearexpiry.manager.presentation.MainActivity::class.java
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra("install_version_name", versionName)
         }
-        val installPi = PendingIntent.getBroadcast(
+        val installPi = PendingIntent.getActivity(
             applicationContext, 802_001, installIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
@@ -149,8 +168,8 @@ class UpdateDownloadWorker(
         const val KEY_PROGRESS_PERCENT = "progress_percent"
         const val KEY_ERROR = "error"
         const val KEY_AUTO_INSTALL = "auto_install"
-        private const val PROGRESS_NOTIF_ID = 802_100
-        private const val COMPLETE_NOTIF_ID = 802_200
+        const val PROGRESS_NOTIF_ID = Int.MAX_VALUE - 101
+        const val COMPLETE_NOTIF_ID = Int.MAX_VALUE - 102
 
         @Volatile
         private var appInForeground = false

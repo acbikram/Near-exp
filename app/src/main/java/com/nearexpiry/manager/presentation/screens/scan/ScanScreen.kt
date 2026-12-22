@@ -143,7 +143,7 @@ fun ScanScreen(
                 cameraError = null
                 viewModel.startScanner()
             } catch (e: Exception) {
-                cameraError = failedToStartCameraFormat.format(e.message)
+                cameraError = failedToStartCameraFormat.format(e.message.orEmpty())
                 isCameraBound = false
             }
         }
@@ -172,7 +172,11 @@ fun ScanScreen(
         uiState.showExistingItemDialog ||
         uiState.showExistingQtyDialog ||
         uiState.showEditDialog ||
-        uiState.showDeleteConfirmDialog
+        uiState.showDeleteConfirmDialog ||
+        uiState.showDamageChoiceDialog ||
+        uiState.showCartonNumberDialog ||
+        uiState.showDamageDuplicateDialog ||
+        uiState.showCatalogSearch
 
     // Camera FAB: only when scanner is inactive and no dialogs/manual mode
     val showCameraFab = scannerInactive && !dialogsShowing && !uiState.showManualMode
@@ -496,6 +500,7 @@ fun ScanScreen(
 
     if (uiState.showEditDialog) {
         EditScanItemDialog(
+            itemId = uiState.editItemId,
             barcode = uiState.editBarcode,
             productName = editDisplayName,
             expiryDate = uiState.editExpiryDate,
@@ -806,6 +811,7 @@ private fun RecentScanCard(
 
 @Composable
 private fun EditScanItemDialog(
+    itemId: Long,
     barcode: String,
     productName: String?,
     expiryDate: String,
@@ -818,7 +824,7 @@ private fun EditScanItemDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var qtyText by remember(quantity) {
+    var qtyText by remember(itemId) {
         mutableStateOf(QuantityFormatter.format(quantity))
     }
 
@@ -840,10 +846,11 @@ private fun EditScanItemDialog(
                 }
                 OutlinedTextField(
                     value = qtyText,
-                    onValueChange = { v ->
-                        if (v.count { c -> c == '.' } <= 1 && v.all { c -> c.isDigit() || c == '.' }) {
+                    onValueChange = { raw ->
+                        val v = com.nearexpiry.manager.utils.normalizeAsciiDigits(raw)
+                        if (v.count { c -> c == '.' } <= 1 && v.all { c -> c in '0'..'9' || c == '.' }) {
                             qtyText = v
-                            v.toDoubleOrNull()?.let { onQuantityChange(it) }
+                            v.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { onQuantityChange(it) }
                         }
                     },
                     label = { Text(stringResource(R.string.quantity_label)) },

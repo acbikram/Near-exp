@@ -8,8 +8,10 @@ import com.nearexpiry.manager.domain.model.Project
 import com.nearexpiry.manager.domain.repository.ExpiryRepository
 import com.nearexpiry.manager.domain.repository.ProjectRepository
 import com.nearexpiry.manager.presentation.components.EditableUnitTypes
+import com.nearexpiry.manager.utils.DamageProjectClassifier
 import com.nearexpiry.manager.utils.RecheckCodeStore
 import com.nearexpiry.manager.utils.StockProjectClassifier
+import com.nearexpiry.manager.utils.normalizeAsciiDigits
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,8 +38,9 @@ class DetailViewModel @Inject constructor(
         /** Existing Damage/Exp Qty resolved from the matching Recheck template row. */
         val damageExpiryQuantity: Double = 0.0,
         val expiryDate: String = "",
-        /** Editable UOM / Unit Type; always one of PCS, KG, CTN, or OFR. */
+        /** Editable UOM / Unit Type; preserves original unit until explicitly changed. */
         val unitText: String = "",
+        val unitModified: Boolean = false,
         /** Raw text shown in the quantity field, kept separate from the validated value. */
         val quantityText: String = "0",
         /** Non-null while [quantityText] is not a valid 1..99999 quantity; blocks saving. */
@@ -69,7 +72,8 @@ class DetailViewModel @Inject constructor(
                 }
                 val project = item?.let { projectRepository.getProjectById(it.projectId) }
                 val projectName = project?.name.orEmpty()
-                val isStockMode = StockProjectClassifier.isStockProject(project?.isStockMode == true, project?.name)
+                val isStockMode = !DamageProjectClassifier.isDamageProject(project?.name) &&
+                    StockProjectClassifier.isStockProject(project?.isStockMode == true, project?.name)
                 val damageExpiryQuantity = if (isStockMode && item != null) {
                     recheckCodeStore.matchingTemplateRow(item.itemCode, item.barcode)?.damageExpiryQuantity ?: 0.0
                 } else {
@@ -82,7 +86,8 @@ class DetailViewModel @Inject constructor(
                         isStockMode = isStockMode,
                         damageExpiryQuantity = damageExpiryQuantity,
                         expiryDate = item?.expiryDate ?: "",
-                        unitText = EditableUnitTypes.normalizedOrNull(item?.unit.orEmpty()) ?: "PCS",
+                        unitText = EditableUnitTypes.normalizedOrNull(item?.unit.orEmpty()) ?: item?.unit ?: "PCS",
+                        unitModified = false,
                         quantityText = (item?.quantity ?: 0.0).let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() },
                         quantityError = null,
                         isLoading = false,
@@ -115,38 +120,33 @@ class DetailViewModel @Inject constructor(
         _uiState.update { it.copy(expiryDate = date) }
     }
 
-    /**
-     * Accepts raw text from the quantity field, keeps only digits, and
-     * validates against the same 1..99999 bound enforced by
-     * [com.nearexpiry.manager.presentation.screens.scan.QuantityInputDialog]
-     * during scanning. Saving is blocked while [DetailUiState.quantityError]
-     * is non-null.
-     */
     fun updateUnit(value: String) {
         EditableUnitTypes.normalizedOrNull(value)?.let { allowedUnit ->
-            _uiState.update { it.copy(unitText = allowedUnit) }
+            _uiState.update { it.copy(unitText = allowedUnit, unitModified = true) }
         }
     }
 
     fun updateQuantity(rawText: String) {
-        // Allow digits and at most one decimal point
-        if (rawText.count { char -> char == '.' } > 1 || !rawText.all { char -> char.isDigit() || char == '.' }) {
+        val normalized = rawText.normalizeAsciiDigits()
+        // Allow ASCII digits and at most one decimal point
+        if (normalized.count { char -> char == '.' } > 1 || !normalized.all { char -> char in '0'..'9' || char == '.' }) {
             return
         }
-        val parsed = rawText.toDoubleOrNull()
+        val parsed = normalized.toDoubleOrNull()
         val error = when {
-            rawText.isEmpty() -> "Quantity is required"
-            parsed == null || parsed < MIN_QUANTITY || parsed > MAX_QUANTITY ->
+            normalized.isEmpty() -> "Quantity is required"
+            parsed == null || !parsed.isFinite() || parsed < MIN_QUANTITY || parsed > MAX_QUANTITY ->
                 "Quantity must be between $MIN_QUANTITY and $MAX_QUANTITY"
             else -> null
         }
-        _uiState.update { it.copy(quantityText = rawText, quantityError = error) }
+        _uiState.update { it.copy(quantityText = normalized, quantityError = error) }
     }
 
     fun saveChanges() {
         val current = _uiState.value
-        val quantity = current.quantityText.toDoubleOrNull()
-        if (current.quantityError != null || quantity == null) {
+        val existing = current.item ?: return
+        val quantity = current.quantityText.normalizeAsciiDigits().toDoubleOrNull()
+        if (current.quantityError != null || quantity == null || !quantity.isFinite()) {
             _uiState.update {
                 it.copy(
                     quantityError = it.quantityError
@@ -156,15 +156,22 @@ class DetailViewModel @Inject constructor(
             return
         }
 
+        val savedUnit = if (!current.unitModified) {
+            existing.unit
+        } else {
+            val selected = EditableUnitTypes.normalizedOrNull(current.unitText) ?: "PCS"
+            if (selected == "KG" && existing.unit.equals("KGS", ignoreCase = true)) existing.unit else selected
+        }
+
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true) }
             try {
-                val updatedItem = current.item?.copy(
+                val updatedItem = existing.copy(
                     expiryDate = current.expiryDate,
                     quantity = quantity,
-                    unit = EditableUnitTypes.normalizedOrNull(current.unitText) ?: "PCS",
+                    unit = savedUnit,
                     updatedAt = System.currentTimeMillis()
-                ) ?: return@launch
+                )
                 repository.updateItem(updatedItem.toEntity())
                 _uiState.update { it.copy(navigateBack = true, isSaving = false) }
             } catch (e: Exception) {
@@ -208,13 +215,12 @@ class DetailViewModel @Inject constructor(
     }
 
     fun deleteItem() {
+        val item = _uiState.value.item ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true) }
             try {
-                _uiState.value.item?.let {
-                    repository.deleteItem(it)
-                    _uiState.update { it.copy(navigateBack = true, isSaving = false) }
-                }
+                repository.deleteItem(item)
+                _uiState.update { it.copy(navigateBack = true, isSaving = false) }
             } catch (e: Exception) {
                 _uiState.update { it.copy(error = e.message, isSaving = false) }
             }

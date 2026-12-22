@@ -115,13 +115,19 @@ class NearExpiryApplication : Application(), Configuration.Provider {
                         currentVersionCode = BuildConfig.VERSION_CODE.toLong(),
                         currentVersionName = BuildConfig.VERSION_NAME
                     )
-                    preferencesManager.setLastUpdateCheck(now)
-                    if (result is AppUpdater.CheckResult.UpdateAvailable) {
-                        preferencesManager.setLastNotifiedUpdateVersionCode(result.info.versionCode)
-                        NotificationHelper.postUpdateAvailableNotification(this@NearExpiryApplication, result.info.versionName)
-                    } else {
-                        NotificationHelper.cancelUpdateAvailableNotification(this@NearExpiryApplication)
-                        preferencesManager.setLastNotifiedUpdateVersionCode(0L)
+                    when (result) {
+                        is AppUpdater.CheckResult.UpdateAvailable -> {
+                            preferencesManager.setLastUpdateCheck(now)
+                            preferencesManager.setLastNotifiedUpdateVersionCode(result.info.versionCode)
+                            NotificationHelper.postUpdateAvailableNotification(this@NearExpiryApplication, result.info.versionName)
+                        }
+                        AppUpdater.CheckResult.UpToDate,
+                        AppUpdater.CheckResult.NoRelease -> {
+                            preferencesManager.setLastUpdateCheck(now)
+                            NotificationHelper.cancelUpdateAvailableNotification(this@NearExpiryApplication)
+                            preferencesManager.setLastNotifiedUpdateVersionCode(0L)
+                        }
+                        is AppUpdater.CheckResult.Error -> Unit
                     }
                 }
             }

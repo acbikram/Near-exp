@@ -43,9 +43,14 @@ object AutoBackup {
         }
         val uri = resolver.insert(collection, values)
             ?: throw IllegalStateException("Could not create backup file")
-        resolver.openOutputStream(uri)?.use { output ->
-            JsonBackup.exportAllProjects(output, bundles)
-        } ?: throw IllegalStateException("Could not write backup file")
+        try {
+            resolver.openOutputStream(uri)?.use { output ->
+                JsonBackup.exportAllProjects(output, bundles)
+            } ?: throw IllegalStateException("Could not write backup file")
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
+        }
 
         pruneOld(context)
         return name
@@ -55,12 +60,14 @@ object AutoBackup {
     fun readBackup(context: Context, name: String): ByteArray? {
         val resolver = context.contentResolver
         val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val exactPath = "${Environment.DIRECTORY_DOCUMENTS}/$FOLDER"
+        val exactPathSlash = "$exactPath/"
         resolver.query(
             collection,
             arrayOf(MediaStore.MediaColumns._ID),
-            MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ? AND " +
-                MediaStore.MediaColumns.DISPLAY_NAME + " = ?",
-            arrayOf("%$FOLDER%", name),
+            "(${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} = ?) AND " +
+                "${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
+            arrayOf(exactPath, exactPathSlash, name),
             null
         )?.use { cursor ->
             if (cursor.moveToFirst()) {
@@ -78,13 +85,15 @@ object AutoBackup {
     private fun pruneOld(context: Context) {
         val resolver = context.contentResolver
         val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val exactPath = "${Environment.DIRECTORY_DOCUMENTS}/$FOLDER"
+        val exactPathSlash = "$exactPath/"
         val names = ArrayList<Pair<Long, String>>()
         resolver.query(
             collection,
             arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME),
-            MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ? AND " +
-                MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ?",
-            arrayOf("%$FOLDER%", "$PREFIX%"),
+            "(${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} = ?) AND " +
+                "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
+            arrayOf(exactPath, exactPathSlash, "$PREFIX%"),
             null
         )?.use { cursor ->
             val idColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)

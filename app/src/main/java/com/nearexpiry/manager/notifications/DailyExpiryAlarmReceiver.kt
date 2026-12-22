@@ -45,7 +45,7 @@ class DailyExpiryAlarmReceiver : BroadcastReceiver() {
         if (tier == DailyExpiryAlarmScheduler.SEVEN_DAY_TIER ||
             intent.action == DailyExpiryAlarmScheduler.ACTION_DAILY_EXPIRY_ALARM
         ) {
-            DailyExpiryAlarmScheduler.schedule(context)
+            DailyExpiryAlarmScheduler.scheduleTomorrow(context)
         }
 
         val pendingResult = goAsync()
@@ -64,9 +64,21 @@ class DailyExpiryAlarmReceiver : BroadcastReceiver() {
     }
 }
 
-/** Restores the local-time sequence after reboot or device clock changes. */
+/** Restores the local-time sequence after reboot, app updates, or device clock changes. */
 class DailyExpiryScheduleRestoreReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action !in ALLOWED_ACTIONS) return
         DailyExpiryAlarmScheduler.schedule(context)
+    }
+
+    private companion object {
+        val ALLOWED_ACTIONS = setOf(
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            Intent.ACTION_TIMEZONE_CHANGED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_DATE_CHANGED,
+            "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"
+        )
     }
 }

@@ -30,16 +30,24 @@ class UpdateCheckWorker(
                 currentVersionCode = BuildConfig.VERSION_CODE.toLong(),
                 currentVersionName = BuildConfig.VERSION_NAME
             )
-            if (result is AppUpdater.CheckResult.UpdateAvailable) {
-                preferencesManager.setLastNotifiedUpdateVersionCode(result.info.versionCode)
-                NotificationHelper.postUpdateAvailableNotification(
-                    applicationContext, result.info.versionName
-                )
-            } else {
-                NotificationHelper.cancelUpdateAvailableNotification(applicationContext)
-                preferencesManager.setLastNotifiedUpdateVersionCode(0L)
+            when (result) {
+                is AppUpdater.CheckResult.UpdateAvailable -> {
+                    preferencesManager.setLastNotifiedUpdateVersionCode(result.info.versionCode)
+                    NotificationHelper.postUpdateAvailableNotification(
+                        applicationContext, result.info.versionName
+                    )
+                    Result.success()
+                }
+                AppUpdater.CheckResult.UpToDate,
+                AppUpdater.CheckResult.NoRelease -> {
+                    NotificationHelper.cancelUpdateAvailableNotification(applicationContext)
+                    preferencesManager.setLastNotifiedUpdateVersionCode(0L)
+                    Result.success()
+                }
+                is AppUpdater.CheckResult.Error -> Result.retry()
             }
-            Result.success()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
             Result.retry()
         }

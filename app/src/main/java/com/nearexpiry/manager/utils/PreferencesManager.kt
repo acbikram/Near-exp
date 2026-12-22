@@ -75,14 +75,14 @@ class PreferencesManager @Inject constructor(@ApplicationContext private val con
      * uses of the same mode make it the new default. Returns the current default.
      */
     suspend fun recordScanModeUse(mode: String): String {
-        val prefs = context.dataStore.data.first()
-        val last = prefs[scanModeLastKey]
-        val streak = if (last == mode) (prefs[scanModeStreakKey] ?: 0L) + 1 else 1L
-        val newDefault = if (streak >= 2) mode else (prefs[scanModeDefaultKey] ?: "camera")
-        context.dataStore.edit {
-            it[scanModeLastKey] = mode
-            it[scanModeStreakKey] = streak
-            it[scanModeDefaultKey] = newDefault
+        var newDefault = "camera"
+        context.dataStore.edit { prefs ->
+            val last = prefs[scanModeLastKey]
+            val streak = if (last == mode) (prefs[scanModeStreakKey] ?: 0L) + 1 else 1L
+            newDefault = if (streak >= 2) mode else (prefs[scanModeDefaultKey] ?: "camera")
+            prefs[scanModeLastKey] = mode
+            prefs[scanModeStreakKey] = streak
+            prefs[scanModeDefaultKey] = newDefault
         }
         return newDefault
     }
@@ -99,14 +99,13 @@ class PreferencesManager @Inject constructor(@ApplicationContext private val con
 
     /** Records the torch state of one completed camera scan. */
     suspend fun recordTorchUse(on: Boolean) {
-        val prefs = context.dataStore.data.first()
-        val last = prefs[torchLastKey]
-        val streak = if (last == on) (prefs[torchStreakKey] ?: 0L) + 1 else 1L
-        val newDefault = if (streak >= 2) on else (prefs[torchDefaultKey] ?: false)
-        context.dataStore.edit {
-            it[torchLastKey] = on
-            it[torchStreakKey] = streak
-            it[torchDefaultKey] = newDefault
+        context.dataStore.edit { prefs ->
+            val last = prefs[torchLastKey]
+            val streak = if (last == on) (prefs[torchStreakKey] ?: 0L) + 1 else 1L
+            val newDefault = if (streak >= 2) on else (prefs[torchDefaultKey] ?: false)
+            prefs[torchLastKey] = on
+            prefs[torchStreakKey] = streak
+            prefs[torchDefaultKey] = newDefault
         }
     }
 

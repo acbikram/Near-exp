@@ -22,12 +22,12 @@ class CatalogTransferRepository @Inject constructor(
     /** Merge received rows without deleting anything that exists only on this phone. */
     suspend fun mergeCatalog(model: CatalogTransferModel): Int {
         model.validate().getOrThrow()
-        return database.withTransaction {
-            catalogDao.mergeEntries(model.catalog.map { it.toCatalogEntry() })
+        database.withTransaction {
             model.customProducts.forEach { product ->
                 database.customProductDao().upsert(product.toCustomProductEntity())
             }
-            catalogDao.countProducts()
         }
+        catalogDao.mergeEntries(model.catalog.map { it.toCatalogEntry() })
+        return catalogDao.countProducts()
     }
 }

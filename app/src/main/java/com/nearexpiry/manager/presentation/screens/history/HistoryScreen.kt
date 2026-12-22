@@ -117,7 +117,7 @@ fun HistoryScreen(
                         }
                         // Move Up/Down — only meaningful (and shown) while the list
                         // is sorted in scan order, matching Sr No.
-                        if (uiState.sortOrder == SortOrder.NEWEST) {
+                        if (!uiState.isStockMode && uiState.sortOrder == SortOrder.NEWEST) {
                             IconButton(
                                 onClick = { viewModel.moveSelectedUp() },
                                 enabled = uiState.selectedIds.isNotEmpty()
@@ -758,6 +758,7 @@ fun HistoryItemCard(
     onLongClick: () -> Unit = {}
 ) {
     val today = java.time.LocalDate.now()
+    val effectiveShowExpiry = showExpiryStatus && item.expiryDate.isNotBlank()
     val expiryDate = ExpiryDateUtils.parseOrNull(item.expiryDate)
     val (expiryLabel, expiryColor) = when {
         expiryDate?.isBefore(today) == true -> "EXPIRED" to ErrorRed
@@ -780,7 +781,7 @@ fun HistoryItemCard(
             modifier = Modifier.padding(AppDimens.CardPadding),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (showExpiryStatus) {
+            if (effectiveShowExpiry) {
                 Box(
                     modifier = Modifier
                         .width(5.dp)
@@ -798,7 +799,7 @@ fun HistoryItemCard(
                 Spacer(Modifier.width(4.dp))
             }
             Column(modifier = Modifier.weight(1f)) {
-                if (showExpiryStatus) {
+                if (effectiveShowExpiry) {
                     Surface(
                         shape = RoundedCornerShape(50),
                         color = expiryColor.copy(alpha = 0.16f),
@@ -841,7 +842,7 @@ fun HistoryItemCard(
                 }
                 Spacer(Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (showExpiryStatus) {
+                    if (effectiveShowExpiry) {
                         Text(
                             text = stringResource(R.string.expiry_format, item.expiryDate),
                             style = MaterialTheme.typography.bodyMedium.copy(color = expiryColor)
@@ -879,6 +880,6 @@ fun HistoryItemCard(
 }
 
 private fun formatTimestamp(timestamp: Long): String {
-    return DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+    return DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", java.util.Locale.US)
         .format(LocalDateTime.ofInstant(Instant.ofEpochMilli(timestamp), ZoneId.systemDefault()))
 }

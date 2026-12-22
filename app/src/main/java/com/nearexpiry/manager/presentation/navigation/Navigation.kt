@@ -40,8 +40,12 @@ fun NearExpiryNavHost(
     autoInstallVersionName: String? = null
 ) {
     val navController = rememberNavController()
+    var handledOpenUpdates by androidx.compose.runtime.saveable.rememberSaveable {
+        androidx.compose.runtime.mutableStateOf(false)
+    }
     androidx.compose.runtime.LaunchedEffect(openUpdates) {
-        if (openUpdates) {
+        if (openUpdates && !handledOpenUpdates) {
+            handledOpenUpdates = true
             navController.navigate(Screen.Settings.route)
         }
     }
@@ -92,6 +96,8 @@ fun NearExpiryNavHost(
             val itemId = backStackEntry.arguments?.getLong("itemId") ?: -1L
             if (itemId != -1L) {
                 DetailScreen(navController, itemId)
+            } else {
+                androidx.compose.runtime.LaunchedEffect(Unit) { navController.popBackStack() }
             }
         }
         composable(Screen.BackupRestore.route) {

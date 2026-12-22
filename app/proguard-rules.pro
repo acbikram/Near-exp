@@ -19,11 +19,6 @@
     @androidx.room.* <fields>;
 }
 
-# Apache POI uses reflective workbook and OOXML model access.
--keep class org.apache.poi.** { *; }
--dontwarn org.apache.poi.**
--dontwarn org.apache.xmlbeans.**
-
 # Kotlin Coroutines are referenced through generated continuations and dispatchers.
 -keep class kotlinx.coroutines.** { *; }
 -dontwarn kotlinx.coroutines.**

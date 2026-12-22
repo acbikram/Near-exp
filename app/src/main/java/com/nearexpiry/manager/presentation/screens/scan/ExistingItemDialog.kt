@@ -150,4 +150,4 @@ fun ExistingItemDialog(
 private fun formatTimestamp(timestampMillis: Long): String =
     Instant.ofEpochMilli(timestampMillis)
         .atZone(ZoneId.systemDefault())
-        .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+        .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", java.util.Locale.US))

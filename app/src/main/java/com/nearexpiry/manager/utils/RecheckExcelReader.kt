@@ -46,7 +46,11 @@ object RecheckExcelReader {
 
     private enum class HeaderRole { CODE, DESCRIPTION, UOM, DAMAGE, SERIAL }
 
-    private val rowRegex = Regex("""<row[^>]*\br="(\d+)"[^>]*>(.*?)</row>""", RegexOption.DOT_MATCHES_ALL)
+    private val rowRegex = Regex(
+        """<row\b[^>]*\br="(\d+)"[^>]*?(?<!/)>(.*?)</row>|<row\b[^>]*\br="(\d+)"[^>]*/>""",
+        RegexOption.DOT_MATCHES_ALL
+    )
+    private val sheetIndexRegex = Regex("""(\d+)\.xml$""")
     // A blank styled cell such as <c r="F12" s="4"/> must not capture
     // the following column's closing tag. This protects Damage/Expiry parsing.
     private val cellRegex = Regex(
@@ -57,6 +61,9 @@ object RecheckExcelReader {
     private val valueRegex = Regex("""<v>(.*?)</v>""", RegexOption.DOT_MATCHES_ALL)
     private val sharedItemRegex = Regex("""<si>(.*?)</si>""", RegexOption.DOT_MATCHES_ALL)
     private val tagRegex = Regex("""<[^>]+>""")
+
+    private fun sheetSortKey(path: String): Int =
+        sheetIndexRegex.find(path)?.groupValues?.get(1)?.toIntOrNull() ?: Int.MAX_VALUE
 
     /** Returns only the distinct logical codes used by Stock scan matching. */
     fun readRows(bytes: ByteArray): List<Row> = readImport(bytes).rows
@@ -73,9 +80,10 @@ object RecheckExcelReader {
 
         entries
             .filterKeys { it.startsWith("xl/worksheets/") && it.endsWith(".xml") }
-            .toSortedMap()
-            .values
-            .forEach { sheetBytes ->
+            .keys
+            .sortedWith(compareBy({ sheetSortKey(it) }, { it }))
+            .forEach { sheetPath ->
+                val sheetBytes = entries.getValue(sheetPath)
                 val sheetRows = rowsFromSheet(parseRows(sheetBytes.toString(Charsets.UTF_8), sharedStrings))
                     ?: return@forEach
                 if (firstHeaderSheet == null) firstHeaderSheet = sheetRows
@@ -113,9 +121,10 @@ object RecheckExcelReader {
         val sharedStrings = sharedStrings(entries["xl/sharedStrings.xml"])
         entries
             .filterKeys { it.startsWith("xl/worksheets/") && it.endsWith(".xml") }
-            .toSortedMap()
-            .values
-            .forEach { sheetBytes ->
+            .keys
+            .sortedWith(compareBy({ sheetSortKey(it) }, { it }))
+            .forEach { sheetPath ->
+                val sheetBytes = entries.getValue(sheetPath)
                 val rows = parseRows(sheetBytes.toString(Charsets.UTF_8), sharedStrings)
                 val header = rows.entries.firstOrNull { (_, cells) ->
                     cells.values.any { headerRole(it) == HeaderRole.CODE }
@@ -191,6 +200,7 @@ object RecheckExcelReader {
                         ?.trim()
                         ?.replace(",", "")
                         ?.toDoubleOrNull()
+                        ?.takeIf { it.isFinite() }
                         ?: 0.0,
                     serialNumber = cells[serialColumn].toSerialNumberOrNull()
                 )
@@ -254,6 +264,7 @@ object RecheckExcelReader {
     private fun parseRows(sheetXml: String, sharedStrings: List<String>): Map<Int, Map<String, String>> {
         val rows = linkedMapOf<Int, Map<String, String>>()
         for (rowMatch in rowRegex.findAll(sheetXml)) {
+            if (rowMatch.groupValues[1].isEmpty() && rowMatch.groupValues[3].isNotEmpty()) continue
             val rowNumber = rowMatch.groupValues[1].toIntOrNull() ?: continue
             val cells = linkedMapOf<String, String>()
             for (cellMatch in cellRegex.findAll(rowMatch.groupValues[2])) {
@@ -273,7 +284,7 @@ object RecheckExcelReader {
         inlineRegex.find(inner)?.let { return unescape(it.groupValues[1]) }
         if (attributes.contains("t=\"s\"")) {
             val index = valueRegex.find(inner)?.groupValues?.get(1)?.toIntOrNull()
-            if (index != null && index in sharedStrings.indices) return sharedStrings[index]
+            return if (index != null && index in sharedStrings.indices) sharedStrings[index] else ""
         }
         return valueRegex.find(inner)?.let { unescape(it.groupValues[1]) }.orEmpty()
     }

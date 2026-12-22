@@ -40,7 +40,9 @@ data class ProjectTransferItem(
     val productNameArabic: String?,
     val unit: String?,
     val itemCode: String?,
-    val displayOrder: Long?
+    val displayOrder: Long?,
+    val damageReason: String? = null,
+    val cartonNumber: String? = null
 )
 
 fun ProjectEntity.toTransferProject() = ProjectTransferProject(
@@ -61,7 +63,9 @@ fun ExpiryItemEntity.toTransferItem() = ProjectTransferItem(
     productNameArabic = productNameArabic,
     unit = unit,
     itemCode = itemCode,
-    displayOrder = displayOrder
+    displayOrder = displayOrder,
+    damageReason = damageReason,
+    cartonNumber = cartonNumber
 )
 
 fun ProjectTransferItem.toEntity(projectId: Long, now: Long = System.currentTimeMillis()) =
@@ -76,7 +80,9 @@ fun ProjectTransferItem.toEntity(projectId: Long, now: Long = System.currentTime
         unit = unit,
         itemCode = itemCode,
         projectId = projectId,
-        displayOrder = displayOrder
+        displayOrder = displayOrder,
+        damageReason = damageReason,
+        cartonNumber = cartonNumber
     )
 
 private const val MAX_TRANSFER_ITEMS = 50_000
@@ -89,5 +95,6 @@ fun ProjectTransferModel.validate(): Result<ProjectTransferModel> = runCatching 
     require(items.size <= MAX_TRANSFER_ITEMS) { "Project contains too many items" }
     require(items.all { it.barcode.isNotBlank() && it.barcode.length <= 512 }) { "Invalid barcode" }
     require(items.all { it.expiryDate.length <= 32 }) { "Invalid expiry date" }
+    require(items.all { it.quantity.isFinite() && it.quantity > 0.0 }) { "Invalid item quantity" }
     this
 }

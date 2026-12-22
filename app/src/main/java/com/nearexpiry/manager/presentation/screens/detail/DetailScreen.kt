@@ -336,10 +336,12 @@ fun DetailScreen(
                     }
                     val hasOpenEditor = editingQuantity || editingExpiry || editingUnit
                     if (hasOpenEditor) {
+                        val requiresExpiry = !uiState.isStockMode &&
+                            (uiState.item?.damageReason.isNullOrBlank() || uiState.item?.damageReason.equals("Expiry", ignoreCase = true))
                         Button(
                             onClick = { viewModel.saveChanges() },
                             modifier = Modifier.fillMaxWidth(),
-                            enabled = !uiState.isSaving && uiState.quantityError == null && uiState.expiryDate.isNotBlank()
+                            enabled = !uiState.isSaving && uiState.quantityError == null && (!requiresExpiry || uiState.expiryDate.isNotBlank())
                         ) {
                             if (uiState.isSaving) {
                                 CircularProgressIndicator(modifier = Modifier.size(20.dp))

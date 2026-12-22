@@ -72,6 +72,10 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         val installVersionName = intent?.getStringExtra("install_version_name")
+        if (!installVersionName.isNullOrBlank()) {
+            androidx.core.app.NotificationManagerCompat.from(this)
+                .cancel(com.nearexpiry.manager.notifications.UpdateDownloadWorker.COMPLETE_NOTIF_ID)
+        }
         val openUpdates = intent?.getBooleanExtra("open_updates", false) == true || !installVersionName.isNullOrBlank()
         val autoUpdate = intent?.getBooleanExtra("auto_update", false) == true
         setContent {
@@ -202,11 +206,13 @@ class MainActivity : AppCompatActivity() {
             putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
         }
         runCatching { startActivity(intent) }.onFailure {
-            startActivity(
-                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                    data = android.net.Uri.fromParts("package", packageName, null)
-                }
-            )
+            runCatching {
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = android.net.Uri.fromParts("package", packageName, null)
+                    }
+                )
+            }
         }
     }
 

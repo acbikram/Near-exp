@@ -18,7 +18,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
         const val ACTION_INSTALL = "com.nearexpiry.manager.ACTION_INSTALL_UPDATE"
         const val ACTION_DISMISS = "com.nearexpiry.manager.ACTION_DISMISS_UPDATE"
         const val EXTRA_VERSION_NAME = "version_name"
-        private const val COMPLETE_NOTIF_ID = 802_200
+        private const val COMPLETE_NOTIF_ID = UpdateDownloadWorker.COMPLETE_NOTIF_ID
     }
 
     override fun onReceive(context: Context, intent: Intent) {

@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import com.nearexpiry.manager.R
 import com.nearexpiry.manager.presentation.theme.CyanAccent
 import com.nearexpiry.manager.presentation.theme.OrangeAccent
+import com.nearexpiry.manager.utils.normalizeAsciiDigits
 
 @Composable
 fun QuantityInputDialog(
@@ -42,8 +43,8 @@ fun QuantityInputDialog(
     }
 
     val handleConfirm = {
-        val qty = quantityText.toDoubleOrNull()
-        if (qty != null && qty > 0 && qty <= 99999) {
+        val qty = quantityText.normalizeAsciiDigits().toDoubleOrNull()
+        if (qty != null && qty.isFinite() && qty > 0 && qty <= 99999) {
             onQuantityConfirmed(qty)
         } else {
             error = quantityRangeError
@@ -78,10 +79,11 @@ fun QuantityInputDialog(
                 }
                 OutlinedTextField(
                     value = quantityText,
-                    onValueChange = {
+                    onValueChange = { raw ->
+                        val normalized = raw.normalizeAsciiDigits()
                         // Allow digits and at most one decimal point
-                        if (it.count { char -> char == '.' } <= 1 && it.all { char -> char.isDigit() || char == '.' }) {
-                            quantityText = it
+                        if (normalized.count { char -> char == '.' } <= 1 && normalized.all { char -> char in '0'..'9' || char == '.' }) {
+                            quantityText = normalized
                             error = null
                         }
                     },

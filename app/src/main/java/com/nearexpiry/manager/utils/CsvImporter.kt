@@ -102,7 +102,7 @@ class CsvImporter @Inject constructor(
             // Track skip reasons separately so the result can explain itself.
             if (posCode.isNullOrBlank()) { skipped++; skippedMissingPosCode++; continue }
             if (expiryDate == null)      { skipped++; skippedBadDate++; continue }
-            if (quantity == null || quantity <= 0) { skipped++; skippedBadQty++; continue }
+            if (quantity == null || !quantity.isFinite() || quantity <= 0) { skipped++; skippedBadQty++; continue }
 
             var description = idxDesc.takeIf { it >= 0 }?.let { row.getOrNull(it) }?.trim()?.takeIf { it.isNotBlank() }
             var unit = idxUom.takeIf { it >= 0 }?.let { row.getOrNull(it) }?.trim()?.takeIf { it.isNotBlank() }

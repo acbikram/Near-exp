@@ -93,7 +93,6 @@ class GoogleDriveBackupManager @Inject constructor(
             .getResult(ApiException::class.java)
         val email = account.email ?: throw IllegalStateException("Google account email is unavailable")
         preferencesManager.setGoogleDriveAccountEmail(email)
-        preferencesManager.setGoogleDriveBackupEnabled(true)
         email
     }
 
@@ -120,6 +119,7 @@ class GoogleDriveBackupManager @Inject constructor(
             result.accessToken?.takeIf { it.isNotBlank() }
                 ?: throw IllegalStateException("Google Drive did not return an access token")
             preferencesManager.setGoogleDriveConsentRequired(false)
+            preferencesManager.setGoogleDriveBackupEnabled(true)
             DriveAuthorizationState.Granted
         }
     }
@@ -131,13 +131,17 @@ class GoogleDriveBackupManager @Inject constructor(
         result.accessToken?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Google Drive permission was not granted")
         preferencesManager.setGoogleDriveConsentRequired(false)
+        preferencesManager.setGoogleDriveBackupEnabled(true)
     }
 
     suspend fun disconnect() = withContext(Dispatchers.IO) {
         // Signing out removes the remembered account for this optional feature;
         // existing user-owned Drive backup files remain untouched.
-        Tasks.await(GoogleSignIn.getClient(context, signInOptions).signOut(), 10, TimeUnit.SECONDS)
-        preferencesManager.clearGoogleDriveBackupSettings()
+        try {
+            Tasks.await(GoogleSignIn.getClient(context, signInOptions).signOut(), 10, TimeUnit.SECONDS)
+        } finally {
+            preferencesManager.clearGoogleDriveBackupSettings()
+        }
     }
 
     /** Signs out before a new account chooser is launched for a real switch. */
@@ -267,11 +271,13 @@ class GoogleDriveBackupManager @Inject constructor(
 
     private fun pruneOldBackups(token: String, folderId: String) {
         listBackups(token, folderId).drop(KEEP_COUNT).forEach { backup ->
-            request(
-                url = "$DRIVE_API/files/${backup.id}",
-                method = "DELETE",
-                token = token
-            )
+            runCatching {
+                request(
+                    url = "$DRIVE_API/files/${backup.id}",
+                    method = "DELETE",
+                    token = token
+                )
+            }
         }
     }
 

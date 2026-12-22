@@ -67,6 +67,10 @@ object JsonBackup {
     }
 
     /** Peeks whether the JSON text is an all-projects backup (vs single-project). */
-    fun isAllProjectsBackup(text: String): Boolean =
-        text.contains("\"all_projects\"") || text.contains("\"projects\"")
+    fun isAllProjectsBackup(text: String): Boolean = runCatching {
+        val obj = json.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject
+            ?: return@runCatching false
+        obj["type"]?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content } == "all_projects" ||
+            obj.containsKey("projects")
+    }.getOrDefault(false)
 }

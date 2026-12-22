@@ -71,21 +71,25 @@ object ExpiryDateUtils {
      * rows aren't silently skipped over a formatting mismatch.
      */
     private val IMPORT_DATE_FORMATS: List<DateTimeFormatter> = listOf(
-        DateTimeFormatter.ofPattern("dd-MMM-yy", Locale.ENGLISH),   // 28-Sep-26
-        DateTimeFormatter.ofPattern("d-MMM-yy", Locale.ENGLISH),    // 1-Aug-26
-        DateTimeFormatter.ofPattern("dd-MMM-yyyy", Locale.ENGLISH), // 28-Sep-2026
-        DateTimeFormatter.ofPattern("d-MMM-yyyy", Locale.ENGLISH),  // 1-Aug-2026
-        DateTimeFormatter.ofPattern("dd/MMM/yy", Locale.ENGLISH),   // 28/Sep/26
-        DateTimeFormatter.ofPattern("dd-MMMM-yy", Locale.ENGLISH),  // 28-September-26
-        DateTimeFormatter.ofPattern("dd-MMMM-yyyy", Locale.ENGLISH),// 28-September-2026
-        DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ENGLISH),  // 28/09/2026
-        DateTimeFormatter.ofPattern("d/M/yyyy", Locale.ENGLISH),    // 1/8/2026
-        DateTimeFormatter.ofPattern("dd/MM/yy", Locale.ENGLISH),    // 28/09/26
-        DateTimeFormatter.ofPattern("d/M/yy", Locale.ENGLISH),      // 1/8/26
-        DateTimeFormatter.ofPattern("MM/dd/yyyy", Locale.ENGLISH),  // 09/28/2026 (US)
-        DateTimeFormatter.ofPattern("dd.MM.yyyy", Locale.ENGLISH),  // 28.09.2026
-        DateTimeFormatter.ISO_LOCAL_DATE                            // 2026-09-28
+        strictFormatter("dd-MMM-uu"),   // 28-Sep-26
+        strictFormatter("d-MMM-uu"),    // 1-Aug-26
+        strictFormatter("dd-MMM-uuuu"), // 28-Sep-2026
+        strictFormatter("d-MMM-uuuu"),  // 1-Aug-2026
+        strictFormatter("dd/MMM/uu"),   // 28/Sep/26
+        strictFormatter("dd-MMMM-uu"),  // 28-September-26
+        strictFormatter("dd-MMMM-uuuu"),// 28-September-2026
+        strictFormatter("dd/MM/uuuu"),  // 28/09/2026
+        strictFormatter("d/M/uuuu"),    // 1/8/2026
+        strictFormatter("dd/MM/uu"),    // 28/09/26
+        strictFormatter("d/M/uu"),      // 1/8/26
+        strictFormatter("MM/dd/uuuu"),  // 09/28/2026 (US)
+        strictFormatter("dd.MM.uuuu"),  // 28.09.2026
+        DateTimeFormatter.ISO_LOCAL_DATE.withResolverStyle(java.time.format.ResolverStyle.STRICT)
     )
+
+    private fun strictFormatter(pattern: String): DateTimeFormatter =
+        DateTimeFormatter.ofPattern(pattern, Locale.ENGLISH)
+            .withResolverStyle(java.time.format.ResolverStyle.STRICT)
 
     /**
      * Formats the stored ISO date for Item Details and its date barcode.

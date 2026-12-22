@@ -41,7 +41,7 @@ object NotificationHelper {
         daysLeft: Int,
         item: ExpiryItemEntity
     ) {
-        val isHard = daysLeft == 0 || daysLeft == 3
+        val isHard = daysLeft in 0..3
         val channel = if (isHard) CHANNEL_HARD else CHANNEL_SOFT
 
         val name = displayName(item)
@@ -59,13 +59,15 @@ object NotificationHelper {
                 .setVibrate(longArrayOf(0, 300, 150, 300))
         }
 
-        // "Remind me tomorrow" for 3-day and 7-day items (not today).
-        if (daysLeft == 3 || daysLeft == 7) {
+        // "Remind me tomorrow" for upcoming items (not expiring today).
+        if (daysLeft in 1..7) {
             builder.addAction(snoozeItemAction(context, item.id, daysLeft))
         }
 
         notifyIfPermitted(context, notifId(item.id, daysLeft), builder.build())
     }
+
+    private const val UPDATE_AVAILABLE_NOTIF_ID = Int.MAX_VALUE - 100
 
     /** Notifies that a newer app version is available; tapping opens the update screen. */
     fun postUpdateAvailableNotification(context: Context, versionName: String) {
@@ -115,7 +117,7 @@ object NotificationHelper {
             context.getString(R.string.ignore),
             ignorePi
         )
-        notifyIfPermitted(context, 800_000, builder.build())
+        notifyIfPermitted(context, UPDATE_AVAILABLE_NOTIF_ID, builder.build())
     }
 
     /**
@@ -126,7 +128,7 @@ object NotificationHelper {
      * offering to "install" a version that's already running.
      */
     fun cancelUpdateAvailableNotification(context: Context) {
-        NotificationManagerCompat.from(context).cancel(800_000)
+        NotificationManagerCompat.from(context).cancel(UPDATE_AVAILABLE_NOTIF_ID)
     }
 
     /**

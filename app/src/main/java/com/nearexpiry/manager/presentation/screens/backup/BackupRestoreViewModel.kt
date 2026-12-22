@@ -372,8 +372,8 @@ class BackupRestoreViewModel @Inject constructor(
                     it.copy(
                         isLoading = false,
                         googleDriveAccountEmail = email,
-                        googleDriveBackupEnabled = true,
-                        googleDriveStatus = appContext.getString(com.nearexpiry.manager.R.string.google_drive_status_enabled),
+                        googleDriveBackupEnabled = false,
+                        googleDriveStatus = "",
                         googleDriveLastUploadError = "",
                         googleDriveConsentRequired = false,
                         googleDriveLastSuccessName = "",
@@ -399,6 +399,7 @@ class BackupRestoreViewModel @Inject constructor(
                         _uiState.update {
                             it.copy(
                                 isLoading = false,
+                                googleDriveBackupEnabled = true,
                                 googleDriveConsentRequired = false,
                                 googleDriveLastUploadError = "",
                                 googleDriveStatus = appContext.getString(com.nearexpiry.manager.R.string.google_drive_permission_granted)
@@ -439,6 +440,7 @@ class BackupRestoreViewModel @Inject constructor(
                 _uiState.update {
                     it.copy(
                         isLoading = false,
+                        googleDriveBackupEnabled = true,
                         googleDriveConsentRequired = false,
                         googleDriveLastUploadError = "",
                         googleDriveStatus = appContext.getString(com.nearexpiry.manager.R.string.google_drive_permission_granted)
@@ -1186,7 +1188,7 @@ class BackupRestoreViewModel @Inject constructor(
                     val pct = if (total > 0) received.toFloat() / total else 0f
                     val mb = received / 1_048_576.0
                     _uiState.update {
-                        it.copy(wifiProgress = pct, wifiStatus = "%.1f MB received…".format(mb))
+                        it.copy(wifiProgress = pct, wifiStatus = String.format(java.util.Locale.US, "%.1f MB received…", mb))
                     }
                 }
                 val count = withContext(Dispatchers.IO) {
