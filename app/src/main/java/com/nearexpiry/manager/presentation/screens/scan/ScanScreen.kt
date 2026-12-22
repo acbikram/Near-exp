@@ -68,6 +68,7 @@ import com.nearexpiry.manager.presentation.theme.SubtleGray
 import com.nearexpiry.manager.presentation.theme.SurfaceDark
 import com.nearexpiry.manager.utils.LanguageManager
 import com.nearexpiry.manager.utils.QuantityFormatter
+import com.nearexpiry.manager.utils.normalizeAsciiDigits
 import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.LocalDateTime
@@ -847,7 +848,7 @@ private fun EditScanItemDialog(
                 OutlinedTextField(
                     value = qtyText,
                     onValueChange = { raw ->
-                        val v = com.nearexpiry.manager.utils.normalizeAsciiDigits(raw)
+                        val v = raw.normalizeAsciiDigits()
                         if (v.count { c -> c == '.' } <= 1 && v.all { c -> c in '0'..'9' || c == '.' }) {
                             qtyText = v
                             v.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { onQuantityChange(it) }

@@ -19,6 +19,7 @@ import com.nearexpiry.manager.utils.EmbeddedBarcode
 import com.nearexpiry.manager.utils.PreferencesManager
 import com.nearexpiry.manager.utils.SoundManager
 import com.nearexpiry.manager.utils.StockProjectClassifier
+import com.nearexpiry.manager.utils.normalizeAsciiDigits
 import com.nearexpiry.manager.utils.DamageProjectClassifier
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -637,7 +638,7 @@ class ScanViewModel @Inject constructor(
     }
 
     fun onCartonNumberConfirmed(carton: String) {
-        val clean = com.nearexpiry.manager.utils.normalizeAsciiDigits(carton.trim())
+        val clean = carton.trim().normalizeAsciiDigits()
         if (clean.isEmpty() || !clean.all { it in '0'..'9' }) return
         _uiState.update { it.copy(showCartonNumberDialog = false, pendingCartonNumber = clean) }
         viewModelScope.launch { saveDamageEntry(clean) }

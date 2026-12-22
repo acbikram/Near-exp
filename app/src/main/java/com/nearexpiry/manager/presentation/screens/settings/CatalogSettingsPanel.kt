@@ -176,9 +176,6 @@ fun CatalogSettingsPanel(
         state.error?.let { msg ->
             Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
-        state.success?.let { msg ->
-            Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-        }
         state.catalogUpdateCount?.let { count ->
             Text(
                 stringResource(R.string.update_catalog_result_format, count),
