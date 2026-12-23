@@ -80,6 +80,7 @@ class AuditRegressionTest {
         assertEquals("7", roundTripped.cartonNumber)
 
         val badModel = ProjectTransferModel(
+            sourceProjectId = 1L,
             project = ProjectTransferProject("P1", "#FFFFFF", 1L, false, false),
             items = listOf(entity.toTransferItem().copy(quantity = Double.NaN))
         )
@@ -166,11 +167,13 @@ class AuditRegressionTest {
             zip.closeEntry()
             zip.putNextEntry(ZipEntry("xl/worksheets/sheet1.xml"))
             zip.write(
-                """<?xml version="1.0"?><worksheet><sheetData>""" +
-                    """<row r="1"><c r="A1" t="inlineStr"><is><t>POS Code</t></is></c><c r="B1" t="inlineStr"><is><t>Barcode</t></is></c><c r="C1" t="inlineStr"><is><t>PHY_QTY</t></is></c><c r="D1" t="inlineStr"><is><t>Diff Qty</t></is></c></row>""" +
-                    """<row r="2" ht="15"/>""" +
-                    """<row r="3"><c r="A3" t="inlineStr"><is><t>1001</t></is></c><c r="B3" t="inlineStr"><is><t>999999</t></is></c><c r="C3"><v>0</v></c></row>""" +
-                    """</sheetData></worksheet>""".toByteArray()
+                (
+                    """<?xml version="1.0"?><worksheet><sheetData>""" +
+                        """<row r="1"><c r="A1" t="inlineStr"><is><t>POS Code</t></is></c><c r="B1" t="inlineStr"><is><t>Barcode</t></is></c><c r="C1" t="inlineStr"><is><t>PHY_QTY</t></is></c><c r="D1" t="inlineStr"><is><t>Diff Qty</t></is></c></row>""" +
+                        """<row r="2" ht="15"/>""" +
+                        """<row r="3"><c r="A3" t="inlineStr"><is><t>1001</t></is></c><c r="B3" t="inlineStr"><is><t>999999</t></is></c><c r="C3"><v>0</v></c></row>""" +
+                        """</sheetData></worksheet>"""
+                    ).toByteArray()
             )
             zip.closeEntry()
         }
@@ -191,12 +194,14 @@ class AuditRegressionTest {
             zip.closeEntry()
             zip.putNextEntry(ZipEntry("xl/worksheets/sheet1.xml"))
             zip.write(
-                """<?xml version="1.0"?><worksheet><sheetData>""" +
-                    """<row r="1"><c r="A1" t="inlineStr"><is><t>Title</t></is></c></row>""" +
-                    """<row r="2"><c r="A2" t="inlineStr"><is><t>Hdr</t></is></c></row>""" +
-                    """<row r="3" ht="10"/>""" +
-                    """<row r="4"><c r="D4" s="1"/><c r="E4" t="inlineStr"><is><t>2001</t></is></c><c r="F4" t="s"><v>0</v></c><c r="G4" t="inlineStr"><is><t>PCS</t></is></c><c r="H4"><v>4</v></c><c r="I4"><v>46023</v></c></row>""" +
-                    """</sheetData></worksheet>""".toByteArray()
+                (
+                    """<?xml version="1.0"?><worksheet><sheetData>""" +
+                        """<row r="1"><c r="A1" t="inlineStr"><is><t>Title</t></is></c></row>""" +
+                        """<row r="2"><c r="A2" t="inlineStr"><is><t>Hdr</t></is></c></row>""" +
+                        """<row r="3" ht="10"/>""" +
+                        """<row r="4"><c r="D4" s="1"/><c r="E4" t="inlineStr"><is><t>2001</t></is></c><c r="F4" t="s"><v>0</v></c><c r="G4" t="inlineStr"><is><t>PCS</t></is></c><c r="H4"><v>4</v></c><c r="I4"><v>46023</v></c></row>""" +
+                        """</sheetData></worksheet>"""
+                    ).toByteArray()
             )
             zip.closeEntry()
         }
