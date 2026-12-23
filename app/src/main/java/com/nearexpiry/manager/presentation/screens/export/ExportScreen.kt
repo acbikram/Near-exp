@@ -168,14 +168,15 @@ fun ExportScreen(
     // normal projects export the current filtered/selected item list.
     val visibleExportRecordCount = when {
         uiState.useProjectExport -> uiState.selectedProjectRecordCount
-        uiState.isStockMode -> uiState.stockTemplateRecordCount
+        uiState.isStockMode && uiState.hasStockTemplate -> uiState.stockTemplateRecordCount
         else -> itemsToExport.size
     }
     // A selected Stock Recheck template can be exported even before any scan:
-    // every template row then receives physical quantity zero.
+    // every template row then receives physical quantity zero. Without a template,
+    // Stock export falls back to the built-in 8-column Excel using scanned items.
     val canExport = !uiState.isExporting && when {
         uiState.useProjectExport -> selectedProjectsCount > 0
-        uiState.isStockMode -> true
+        uiState.isStockMode && uiState.hasStockTemplate -> true
         else -> itemsToExport.isNotEmpty()
     }
 
@@ -533,7 +534,7 @@ fun ExportScreen(
                             },
                             icon = Icons.Default.Computer,
                             onClick = { viewModel.generateStockReport(context, sendToPc = true) },
-                            enabled = !uiState.isExporting &&
+                            enabled = canExport &&
                                 uiState.sendToPcState != ExportViewModel.SendToPcState.SEARCHING &&
                                 uiState.sendToPcState != ExportViewModel.SendToPcState.SENDING,
                             tone = GlassActionTone.Neutral
