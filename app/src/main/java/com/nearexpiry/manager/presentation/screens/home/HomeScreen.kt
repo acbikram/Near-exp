@@ -195,7 +195,7 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
                     items(uiState.recentScanItems) { item ->
-                        RecentItemCard(item = item, showExpiry = true, onClick = { viewModel.prepareItemNavigation(); navController.navigate(Screen.Detail.passId(item.id)) })
+                        RecentItemCard(item = item, showExpiry = item.expiryDate.isNotBlank(), onClick = { viewModel.prepareItemNavigation(); navController.navigate(Screen.Detail.passId(item.id)) })
                     }
                     if (uiState.recentScanItems.isEmpty()) { item { Text(stringResource(R.string.nothing_needs_attention), modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp), color = GreenAccent) } }
                 }

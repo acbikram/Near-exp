@@ -18,6 +18,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import com.nearexpiry.manager.R
+import com.nearexpiry.manager.utils.normalizeAsciiDigits
 
 @Composable
 fun CartonNumberDialog(
@@ -35,14 +36,17 @@ fun CartonNumberDialog(
             Column(Modifier.fillMaxWidth()) {
                 OutlinedTextField(
                     value = value,
-                    onValueChange = { text -> if (text.all(Char::isDigit)) setValue(text) },
+                    onValueChange = { text ->
+                        val normalized = text.normalizeAsciiDigits()
+                        if (normalized.all { it in '0'..'9' }) setValue(normalized)
+                    },
                     label = { Text(stringResource(R.string.ctn_no)) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth().focusRequester(requester)
                 )
             }
         },
-        confirmButton = { Button(onClick = { if (value.isNotBlank()) onConfirm(value) }) { Text(stringResource(R.string.save)) } },
+        confirmButton = { Button(onClick = { if (value.isNotBlank()) onConfirm(value.normalizeAsciiDigits()) }) { Text(stringResource(R.string.save)) } },
         dismissButton = { Button(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } }
     )
 }

@@ -68,6 +68,9 @@ jobs:
     # only for an accepted push to main, after those gates have passed.
     if: github.event_name == 'push'
     needs: quality
+    concurrency:
+      group: android-release-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -111,6 +114,10 @@ jobs:
         KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
       run: ./gradlew assembleRelease --stacktrace --no-daemon
 
+    - name: Remove decoded release keystore
+      if: always()
+      run: rm -f release.jks
+
     - name: Upload APK
       uses: actions/upload-artifact@v4
       with:
@@ -139,9 +146,23 @@ jobs:
         test -n "$SRC"
         cp "$SRC" "release-out/NearExpiry-v${{ steps.ver.outputs.version_name }}.apk"
 
-    # Publish (or overwrite) a GitHub Release tagged v<name>+<code> with the
-    # signed APK attached. The in-app "Check for Updates" finds this release.
+    - name: Check if release tag already exists
+      id: tag_check
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        TAG="v${{ steps.ver.outputs.version_name }}+${{ steps.ver.outputs.version_code }}"
+        if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+          echo "exists=true" >> "$GITHUB_OUTPUT"
+          echo "Tag $TAG already exists; skipping release overwrite. Bump versionName/versionCode to publish a new release."
+        else
+          echo "exists=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    # Publish a GitHub Release tagged v<name>+<code> with the signed APK
+    # attached. The in-app "Check for Updates" finds this release.
     - name: Publish GitHub Release
+      if: steps.tag_check.outputs.exists != 'true'
       uses: softprops/action-gh-release@v2
       with:
         tag_name: v${{ steps.ver.outputs.version_name }}+${{ steps.ver.outputs.version_code }}

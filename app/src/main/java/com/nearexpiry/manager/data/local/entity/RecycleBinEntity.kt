@@ -30,7 +30,13 @@ data class RecycleBinEntity(
     /** Project name at deletion time, shown in the bin even if the project is gone. */
     val projectName: String,
     /** When the item was deleted (epoch millis). */
-    val deletedAt: Long
+    val deletedAt: Long,
+    /** Manual sort position preserved across delete/undo/restore. */
+    val displayOrder: Long? = null,
+    /** Damage Project reason metadata preserved across delete/undo/restore. */
+    val damageReason: String? = null,
+    /** Damage Project carton number preserved across delete/undo/restore. */
+    val cartonNumber: String? = null
 )
 
 fun ExpiryItemEntity.toBinEntity(projectName: String, deletedAt: Long) = RecycleBinEntity(
@@ -46,7 +52,10 @@ fun ExpiryItemEntity.toBinEntity(projectName: String, deletedAt: Long) = Recycle
     itemCode = itemCode,
     projectId = projectId,
     projectName = projectName,
-    deletedAt = deletedAt
+    deletedAt = deletedAt,
+    displayOrder = displayOrder,
+    damageReason = damageReason,
+    cartonNumber = cartonNumber
 )
 
 fun RecycleBinEntity.toItemEntity(targetProjectId: Long) = ExpiryItemEntity(
@@ -60,5 +69,8 @@ fun RecycleBinEntity.toItemEntity(targetProjectId: Long) = ExpiryItemEntity(
     productNameArabic = productNameArabic,
     unit = unit,
     itemCode = itemCode,
-    projectId = targetProjectId
+    projectId = targetProjectId,
+    displayOrder = displayOrder,
+    damageReason = damageReason,
+    cartonNumber = cartonNumber
 )

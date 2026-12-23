@@ -52,6 +52,7 @@ import com.nearexpiry.manager.presentation.theme.GreenAccent
 import com.nearexpiry.manager.presentation.theme.OrangeAccent
 import com.nearexpiry.manager.presentation.theme.SubtleGray
 import com.nearexpiry.manager.presentation.theme.SurfaceDark
+import com.nearexpiry.manager.utils.normalizeAsciiDigits
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -575,7 +576,7 @@ fun ExportScreen(
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
                         value = branchId,
-                        onValueChange = { branchId = it.filter { c -> c.isDigit() } },
+                        onValueChange = { branchId = it.normalizeAsciiDigits().filter { c -> c in '0'..'9' } },
                         label = { Text(stringResource(R.string.branch_id_label)) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -696,6 +697,7 @@ fun ExportScreen(
                 )
                 BluetoothSyncResult.IDLE -> null
             },
+            isError = uiState.bluetoothSyncResult == BluetoothSyncResult.FAILURE,
             onDismiss = {
                 bluetoothDialogVisible = false
                 viewModel.closeBluetoothSync()
@@ -717,7 +719,7 @@ private fun ByFilterSection(
 ) {
     var showFromPicker by remember { mutableStateOf(false) }
     var showToPicker by remember { mutableStateOf(false) }
-    val dateFmt = remember { DateTimeFormatter.ofPattern("yyyy-MM-dd") }
+    val dateFmt = remember { DateTimeFormatter.ofPattern("yyyy-MM-dd", java.util.Locale.US) }
 
     Text(
         stringResource(R.string.export_filter_by_type),

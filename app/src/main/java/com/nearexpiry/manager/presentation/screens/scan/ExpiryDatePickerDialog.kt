@@ -121,22 +121,30 @@ fun ExpiryDatePickerDialog(
         val parsed = runCatching { if (initialDate.isNotBlank()) LocalDate.parse(initialDate) else null }.getOrNull()
         if (parsed != null && !parsed.isBefore(range.min) && !parsed.isAfter(range.max)) parsed else today
     }
-    val startMonthIdx = remember(startDate) {
+    val startMonthIdx = remember(startDate, months) {
         months.indexOfFirst { it.first == startDate.year && it.second == startDate.monthValue }.coerceAtLeast(0)
     }
-    var selectedMonthIdx by remember { mutableIntStateOf(startMonthIdx) }
-    var selectedDayIdx   by remember { mutableIntStateOf(startDate.dayOfMonth - 1) }
+    var selectedMonthIdx by remember(range) { mutableIntStateOf(startMonthIdx) }
+    var selectedDayIdx   by remember(range) { mutableIntStateOf((startDate.dayOfMonth - 1).coerceAtLeast(0)) }
+
+    LaunchedEffect(initialDate, range) {
+        val targetIdx = months.indexOfFirst { it.first == startDate.year && it.second == startDate.monthValue }.coerceAtLeast(0)
+        selectedMonthIdx = targetIdx
+        val targetDays = buildDayList(months[targetIdx].first, months[targetIdx].second, range)
+        selectedDayIdx = (targetDays.indexOf(startDate.dayOfMonth)).takeIf { it >= 0 } ?: 0
+    }
 
     // Days available for the currently selected month
-    val currentMonthYear = months[selectedMonthIdx]
-    val daysForMonth = remember(currentMonthYear) {
+    val safeMonthIdx = selectedMonthIdx.coerceIn(0, (months.size - 1).coerceAtLeast(0))
+    val currentMonthYear = months[safeMonthIdx]
+    val daysForMonth = remember(currentMonthYear, range) {
         buildDayList(currentMonthYear.first, currentMonthYear.second, range)
     }
 
     // Clamp day index when month changes
-    LaunchedEffect(selectedMonthIdx) {
-        val days = buildDayList(months[selectedMonthIdx].first, months[selectedMonthIdx].second, range)
-        if (selectedDayIdx >= days.size) selectedDayIdx = days.size - 1
+    LaunchedEffect(safeMonthIdx, range) {
+        val days = buildDayList(months[safeMonthIdx].first, months[safeMonthIdx].second, range)
+        if (selectedDayIdx >= days.size) selectedDayIdx = (days.size - 1).coerceAtLeast(0)
     }
 
     val selectedYear = currentMonthYear.first
@@ -394,9 +402,7 @@ private fun WheelPicker(
         if (!listState.isScrollInProgress &&
             listState.firstVisibleItemIndex != selectedIndex
         ) {
-            scope.launch {
-                listState.animateScrollToItem(selectedIndex)
-            }
+            listState.animateScrollToItem(selectedIndex)
         }
     }
 

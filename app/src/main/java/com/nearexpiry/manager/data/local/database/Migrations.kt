@@ -608,6 +608,15 @@ val MIGRATION_18_19 = object : Migration(18, 19) {
     }
 }
 
+/** v19 -> v20: preserves Damage Project metadata and manual sort order in the recycle bin. */
+val MIGRATION_19_20 = object : Migration(19, 20) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        addColumnIfMissing(db, "recycle_bin", "displayOrder", "INTEGER")
+        addColumnIfMissing(db, "recycle_bin", "damageReason", "TEXT")
+        addColumnIfMissing(db, "recycle_bin", "cartonNumber", "TEXT")
+    }
+}
+
 val ALL_MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_1_2,
     MIGRATION_2_3,
@@ -626,5 +635,6 @@ val ALL_MIGRATIONS: Array<Migration> = arrayOf(
     MIGRATION_15_16,
     MIGRATION_16_17,
     MIGRATION_17_18,
-    MIGRATION_18_19
+    MIGRATION_18_19,
+    MIGRATION_19_20
 )

@@ -16,7 +16,10 @@ import java.util.zip.ZipOutputStream
 object RecheckTemplateWorkbook {
     private enum class HeaderRole { CODE, PHYSICAL, DAMAGE, TOTAL }
 
-    private val rowRegex = Regex("""<row([^>]*)>(.*?)</row>""", RegexOption.DOT_MATCHES_ALL)
+    private val rowRegex = Regex(
+        """<row\b([^>]*?)(?<!/)>(.*?)</row>|<row\b([^>]*)/>""",
+        RegexOption.DOT_MATCHES_ALL
+    )
     private val rowNumberRegex = Regex("""\br="(\d+)"""")
     // Keep regular and self-closing cells separate. A blank styled F cell
     // must never consume the next G/H cell while parsing a template row.
@@ -24,6 +27,8 @@ object RecheckTemplateWorkbook {
         """<c\b([^>]*)\br="([A-Z]+)(\d+)"([^>]*?)(?<!/)>(.*?)</c>|<c\b([^>]*)\br="([A-Z]+)(\d+)"([^>]*)/>""",
         RegexOption.DOT_MATCHES_ALL
     )
+    private val cellRefRegex = Regex("""\br="([A-Z]+)\d+"""")
+    private val sheetIndexRegex = Regex("""(\d+)\.xml$""")
     private val valueRegex = Regex("""<v>(.*?)</v>""", RegexOption.DOT_MATCHES_ALL)
     private val inlineRegex = Regex("""<is>.*?<t[^>]*>(.*?)</t>.*?</is>""", RegexOption.DOT_MATCHES_ALL)
     private val sharedItemRegex = Regex("""<si>(.*?)</si>""", RegexOption.DOT_MATCHES_ALL)
@@ -44,7 +49,7 @@ object RecheckTemplateWorkbook {
         // data sheet. Leave all other worksheets byte-for-byte unchanged.
         entries.keys
             .filter { it.startsWith("xl/worksheets/") && it.endsWith(".xml") }
-            .sorted()
+            .sortedWith(compareBy({ sheetSortKey(it) }, { it }))
             .forEach { sheetPath ->
                 if (updated) return@forEach
                 val original = entries.getValue(sheetPath).toString(Charsets.UTF_8)
@@ -58,8 +63,24 @@ object RecheckTemplateWorkbook {
         check(updated) {
             "The Stock Recheck Excel file needs POS Code and Physical Quantity columns with at least one item row."
         }
+        // Replacing formula cells with numeric values invalidates any copied calcChain.
+        if (entries.remove("xl/calcChain.xml") != null) {
+            entries["[Content_Types].xml"]?.let { raw ->
+                val cleaned = raw.toString(Charsets.UTF_8)
+                    .replace(Regex("""<Override[^>]*PartName="/xl/calcChain\.xml"[^>]*/>"""), "")
+                entries["[Content_Types].xml"] = cleaned.toByteArray(Charsets.UTF_8)
+            }
+            entries["xl/_rels/workbook.xml.rels"]?.let { raw ->
+                val cleaned = raw.toString(Charsets.UTF_8)
+                    .replace(Regex("""<Relationship[^>]*Target="[^"]*calcChain\.xml"[^>]*/>"""), "")
+                entries["xl/_rels/workbook.xml.rels"] = cleaned.toByteArray(Charsets.UTF_8)
+            }
+        }
         return zip(entries)
     }
+
+    private fun sheetSortKey(path: String): Int =
+        sheetIndexRegex.find(path)?.groupValues?.get(1)?.toIntOrNull() ?: Int.MAX_VALUE
 
     private data class SheetResult(val xml: String, val updatedRows: Int)
 
@@ -70,9 +91,7 @@ object RecheckTemplateWorkbook {
     ): SheetResult {
         val parsedRows = parseRows(sheetXml, sharedStrings)
         val header = parsedRows.firstNotNullOfOrNull { (rowNumber, cells) ->
-            val roles = cells.mapNotNull { (column, cell) ->
-                headerRole(cell.value)?.let { it to column }
-            }.toMap()
+            val roles = selectHeaderRoles(cells)
             if (roles[HeaderRole.CODE] != null && roles[HeaderRole.PHYSICAL] != null) rowNumber to roles else null
         } ?: return SheetResult(sheetXml, 0)
 
@@ -85,6 +104,8 @@ object RecheckTemplateWorkbook {
         var updatedRows = 0
 
         val updatedXml = rowRegex.replace(sheetXml) { rowMatch ->
+            val isSelfClosing = rowMatch.groupValues[1].isEmpty() && rowMatch.groupValues[3].isNotEmpty()
+            if (isSelfClosing) return@replace rowMatch.value
             val attributes = rowMatch.groupValues[1]
             val rowNumber = rowNumberRegex.find(attributes)?.groupValues?.get(1)?.toIntOrNull()
                 ?: return@replace rowMatch.value
@@ -108,10 +129,57 @@ object RecheckTemplateWorkbook {
         return SheetResult(updatedXml, updatedRows)
     }
 
+    private fun selectHeaderRoles(cells: Map<String, ParsedCell>): Map<HeaderRole, String> {
+        val roles = linkedMapOf<HeaderRole, String>()
+        var bestCodePriority = Int.MAX_VALUE
+        var bestPhysicalPriority = Int.MAX_VALUE
+        cells.forEach { (column, cell) ->
+            val role = headerRole(cell.value) ?: return@forEach
+            when (role) {
+                HeaderRole.CODE -> {
+                    val p = codePriority(cell.value)
+                    if (p < bestCodePriority) {
+                        bestCodePriority = p
+                        roles[HeaderRole.CODE] = column
+                    }
+                }
+                HeaderRole.PHYSICAL -> {
+                    val p = physicalPriority(cell.value)
+                    if (p < bestPhysicalPriority) {
+                        bestPhysicalPriority = p
+                        roles[HeaderRole.PHYSICAL] = column
+                    }
+                }
+                HeaderRole.DAMAGE, HeaderRole.TOTAL -> roles.putIfAbsent(role, column)
+            }
+        }
+        return roles
+    }
+
+    private fun codePriority(value: String): Int {
+        val compact = value.lowercase().replace(Regex("""[^a-z0-9]+"""), "")
+        return when {
+            compact.contains("poscode") -> 0
+            compact.contains("itemcode") -> 1
+            compact.contains("barcode") -> 2
+            else -> 3
+        }
+    }
+
+    private fun physicalPriority(value: String): Int {
+        val compact = value.lowercase().replace(Regex("""[^a-z0-9]+"""), "")
+        return when {
+            compact.contains("phyqty") || compact.contains("physicalqty") || compact.contains("physical") -> 0
+            else -> 1
+        }
+    }
+
     private data class ParsedCell(val value: String, val raw: String)
 
     private fun parseRows(sheetXml: String, sharedStrings: List<String>): Map<Int, Map<String, ParsedCell>> =
         rowRegex.findAll(sheetXml).mapNotNull { match ->
+            val isSelfClosing = match.groupValues[1].isEmpty() && match.groupValues[3].isNotEmpty()
+            if (isSelfClosing) return@mapNotNull null
             val rowNumber = rowNumberRegex.find(match.groupValues[1])?.groupValues?.get(1)?.toIntOrNull()
                 ?: return@mapNotNull null
             rowNumber to parseCells(match.groupValues[2], sharedStrings)
@@ -130,6 +198,12 @@ object RecheckTemplateWorkbook {
         return cells
     }
 
+    private fun columnIndex(col: String): Int {
+        var idx = 0
+        for (ch in col) idx = idx * 26 + (ch - 'A' + 1)
+        return idx
+    }
+
     private fun replaceNumericCell(rowInner: String, column: String, row: Int, value: Double): String {
         val reference = "$column$row"
         // Keep normal and self-closing cells distinct. Without the negative
@@ -142,9 +216,6 @@ object RecheckTemplateWorkbook {
         val numericValue = QuantityFormatter.format(value)
         return if (numericCellRegex.containsMatchIn(rowInner)) {
             numericCellRegex.replace(rowInner) { match ->
-                // A blank but styled Excel cell is encoded as <c .../>. Read
-                // attributes from the opening tag only, stripping the terminal
-                // slash so the replacement remains well-formed XML.
                 val openingTag = match.value.substringBefore('>')
                 val attributes = openingTag
                     .removePrefix("<c")
@@ -155,7 +226,17 @@ object RecheckTemplateWorkbook {
                 "<c $attributes><v>$numericValue</v></c>"
             }
         } else {
-            "$rowInner<c r=\"$reference\"><v>$numericValue</v></c>"
+            val newCell = "<c r=\"$reference\"><v>$numericValue</v></c>"
+            val targetColIdx = columnIndex(column)
+            val insertBefore = cellRegex.findAll(rowInner).firstOrNull { match ->
+                val col = match.groupValues[2].ifEmpty { match.groupValues[7] }
+                columnIndex(col) > targetColIdx
+            }
+            if (insertBefore != null) {
+                rowInner.substring(0, insertBefore.range.first) + newCell + rowInner.substring(insertBefore.range.first)
+            } else {
+                "$rowInner$newCell"
+            }
         }
     }
 
@@ -166,7 +247,7 @@ object RecheckTemplateWorkbook {
             compact.contains("damage") || compact.contains("expiryquantity") || compact.contains("damagestock") -> HeaderRole.DAMAGE
             compact.contains("total") && (compact.contains("stock") || compact.contains("qty") || compact.contains("quantity")) -> HeaderRole.TOTAL
             compact.contains("physical") || compact.contains("phyqty") || compact.contains("physicalqty") ||
-                (compact.contains("qty") && !compact.contains("damage") && !compact.contains("total")) -> HeaderRole.PHYSICAL
+                (compact.contains("qty") && !compact.contains("damage") && !compact.contains("total") && !compact.contains("system") && !compact.contains("diff")) -> HeaderRole.PHYSICAL
             else -> null
         }
     }
@@ -175,7 +256,7 @@ object RecheckTemplateWorkbook {
         inlineRegex.find(inner)?.let { return unescape(it.groupValues[1]) }
         if (attributes.contains("t=\"s\"")) {
             val index = valueRegex.find(inner)?.groupValues?.get(1)?.toIntOrNull()
-            if (index != null && index in sharedStrings.indices) return sharedStrings[index]
+            return if (index != null && index in sharedStrings.indices) sharedStrings[index] else ""
         }
         return valueRegex.find(inner)?.let { unescape(it.groupValues[1]) }.orEmpty()
     }
@@ -190,7 +271,7 @@ object RecheckTemplateWorkbook {
         ?: emptyList()
 
     private fun String.toDoubleOrZero(): Double =
-        trim().replace(",", "").toDoubleOrNull() ?: 0.0
+        trim().replace(",", "").toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
 
     private fun unzip(bytes: ByteArray): LinkedHashMap<String, ByteArray> {
         val entries = linkedMapOf<String, ByteArray>()

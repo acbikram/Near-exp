@@ -52,8 +52,12 @@ class SoundManager @Inject constructor(
 
     private val beepBuffer: ShortArray by lazy { buildBeepBuffer(beepFreq, beepMs) }
 
+    private val lock = Any()
+    private val activeTracks = mutableSetOf<AudioTrack>()
+
     /** Play a generated tone immediately on the IO dispatcher. */
     private fun playOnce(buffer: ShortArray, durationMs: Int) {
+        var track: AudioTrack? = null
         try {
             val attrs = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -69,21 +73,35 @@ class SoundManager @Inject constructor(
                 AudioFormat.CHANNEL_OUT_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
             )
-            val track = AudioTrack.Builder()
+            val created = AudioTrack.Builder()
                 .setAudioAttributes(attrs)
                 .setAudioFormat(format)
                 .setBufferSizeInBytes(maxOf(minBuf, buffer.size * 2))
                 .setTransferMode(AudioTrack.MODE_STATIC)
                 .build()
-            track.write(buffer, 0, buffer.size)
-            track.play()
+            if (created.state != AudioTrack.STATE_INITIALIZED) {
+                runCatching { created.release() }
+                return
+            }
+            track = created
+            synchronized(lock) { activeTracks.add(created) }
+            created.write(buffer, 0, buffer.size)
+            created.play()
             // Release after playback finishes
             scope.launch {
                 delay(durationMs.toLong() + 60)
-                runCatching { track.stop(); track.release() }
+                releaseTrack(created)
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
+        } catch (_: Exception) {
+            track?.let { releaseTrack(it) }
+        }
+    }
+
+    private fun releaseTrack(track: AudioTrack) {
+        val removed = synchronized(lock) { activeTracks.remove(track) }
+        if (removed) {
+            runCatching { track.stop() }
+            runCatching { track.release() }
         }
     }
 
@@ -121,5 +139,13 @@ class SoundManager @Inject constructor(
     /** Legacy alias. */
     fun playBeep() = playSingleBeep()
 
-    fun release() { /* AudioTrack instances self-release after each play */ }
+    fun release() {
+        val tracks = synchronized(lock) {
+            activeTracks.toList().also { activeTracks.clear() }
+        }
+        tracks.forEach { track ->
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
+    }
 }

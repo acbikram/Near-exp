@@ -77,8 +77,30 @@ class EncryptedPriceTagPairingStore @Inject constructor(
         private const val KEY_PAIRED_AT = "paired_at"
     }
 
+    @Volatile
+    private var cachedPrefs: android.content.SharedPreferences? = null
+
     @Suppress("DEPRECATION")
-    private fun encryptedPreferences() = EncryptedSharedPreferences.create(
+    private fun encryptedPreferences(): android.content.SharedPreferences {
+        cachedPrefs?.let { return it }
+        synchronized(this) {
+            cachedPrefs?.let { return it }
+            val created = try {
+                createEncryptedPrefs()
+            } catch (_: java.security.GeneralSecurityException) {
+                resetCorruptedPrefs()
+                createEncryptedPrefs()
+            } catch (_: java.io.IOException) {
+                resetCorruptedPrefs()
+                createEncryptedPrefs()
+            }
+            cachedPrefs = created
+            return created
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun createEncryptedPrefs() = EncryptedSharedPreferences.create(
         context,
         PREFS_NAME,
         MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
@@ -86,8 +108,12 @@ class EncryptedPriceTagPairingStore @Inject constructor(
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
     )
 
+    private fun resetCorruptedPrefs() {
+        runCatching { context.deleteSharedPreferences(PREFS_NAME) }
+    }
+
     override fun get(): PairedPriceTagPc? {
-        val prefs = encryptedPreferences()
+        val prefs = runCatching { encryptedPreferences() }.getOrElse { return null }
         val host = prefs.getString(KEY_HOST, null)?.trim().orEmpty()
         val token = prefs.getString(KEY_TOKEN, null).orEmpty()
         val port = prefs.getInt(KEY_PORT, -1)
@@ -117,7 +143,8 @@ class EncryptedPriceTagPairingStore @Inject constructor(
     }
 
     override fun clear() {
-        encryptedPreferences().edit().clear().apply()
+        runCatching { encryptedPreferences().edit().clear().apply() }
+            .onFailure { resetCorruptedPrefs() }
     }
 }
 

@@ -29,6 +29,7 @@ fun BluetoothProjectSyncDialog(
     pairedDevices: List<BluetoothTransferManager.PairedDevice>,
     isBusy: Boolean,
     statusMessage: String?,
+    isError: Boolean = true,
     onDismiss: () -> Unit,
     onCancelTransfer: () -> Unit,
     onRefresh: () -> Unit,
@@ -96,7 +97,7 @@ fun BluetoothProjectSyncDialog(
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = it,
-                        color = MaterialTheme.colorScheme.error,
+                        color = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.bodySmall
                     )
                 }

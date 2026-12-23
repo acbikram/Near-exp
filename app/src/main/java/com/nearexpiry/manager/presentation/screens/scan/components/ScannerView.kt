@@ -109,16 +109,16 @@ private fun processImageProxy(
         imageProxy.close()
         return
     }
-    val inputImage = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
-
     try {
+        val inputImage = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
         scanner.process(inputImage)
         .addOnSuccessListener { barcodes ->
             val barcode = barcodes.firstOrNull() ?: run {
-                // Nothing detected this frame — reset candidate so a new scan
-                // starts fresh (avoids counting gaps toward the confirmation window).
+                // Nothing detected this frame — reset candidate and last-fired
+                // value so pulling a barcode away and re-scanning it works.
                 candidateValue.set("")
                 candidateFirstMs.set(0L)
+                lastFiredValue.set("")
                 return@addOnSuccessListener
             }
 

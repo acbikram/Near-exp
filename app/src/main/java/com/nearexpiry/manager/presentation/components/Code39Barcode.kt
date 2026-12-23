@@ -65,6 +65,8 @@ fun Code39Barcode(
     val cleaned = remember(value) { sanitizeForCode39(value) }
     val density = LocalDensity.current
 
+    val latestOnSwipeLeft by androidx.compose.runtime.rememberUpdatedState(onSwipeLeft)
+    val latestOnSwipeRight by androidx.compose.runtime.rememberUpdatedState(onSwipeRight)
     var dragAccum by remember(value) { mutableStateOf(0f) }
     val swipeModifier = if (onSwipeLeft != null || onSwipeRight != null) {
         Modifier.pointerInput(value) {
@@ -72,8 +74,8 @@ fun Code39Barcode(
                 onDragEnd = {
                     val threshold = 96f
                     when {
-                        dragAccum <= -threshold -> onSwipeLeft?.invoke()
-                        dragAccum >= threshold -> onSwipeRight?.invoke()
+                        dragAccum <= -threshold -> latestOnSwipeLeft?.invoke()
+                        dragAccum >= threshold -> latestOnSwipeRight?.invoke()
                     }
                     dragAccum = 0f
                 },

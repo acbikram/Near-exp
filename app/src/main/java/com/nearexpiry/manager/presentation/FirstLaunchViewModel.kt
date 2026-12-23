@@ -103,7 +103,7 @@ class FirstLaunchViewModel @Inject constructor(
 
     fun onGoogleDriveSkip() {
         viewModelScope.launch {
-            preferencesManager.completeGoogleDriveOnboarding()
+            runCatching { preferencesManager.completeGoogleDriveOnboarding() }
             _showGoogleDrivePrompt.value = false
             _startupSetupPending.value = false
         }

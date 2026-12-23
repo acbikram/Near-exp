@@ -23,12 +23,14 @@ object OpenFoodFactsApi {
     private const val USER_AGENT = "NearExpiryManager/1.0 (Android)"
 
     suspend fun fetchProduct(barcode: String): ProductInfo? = withContext(Dispatchers.IO) {
+        var connection: HttpURLConnection? = null
         try {
+            val encodedBarcode = java.net.URLEncoder.encode(barcode.trim(), "UTF-8")
             val url = URL(
-                "https://world.openfoodfacts.org/api/v2/product/$barcode.json" +
+                "https://world.openfoodfacts.org/api/v2/product/$encodedBarcode.json" +
                     "?fields=product_name,product_name_ar,product_name_en,quantity"
             )
-            val connection = (url.openConnection() as HttpURLConnection).apply {
+            connection = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = TIMEOUT_MS
                 readTimeout = TIMEOUT_MS
@@ -37,22 +39,22 @@ object OpenFoodFactsApi {
 
             val responseCode = connection.responseCode
             if (responseCode != HttpURLConnection.HTTP_OK) {
-                connection.disconnect()
+                runCatching { connection.errorStream?.close() }
                 return@withContext null
             }
 
             val body = connection.inputStream.bufferedReader().use { it.readText() }
-            connection.disconnect()
-
             val json = JSONObject(body)
             // status == 1 means the product was found; 0 means "not found".
             if (json.optInt("status", 0) != 1) return@withContext null
 
             val product = json.optJSONObject("product") ?: return@withContext null
 
-            val nameEn = product.optString("product_name_en").takeIf { it.isNotBlank() }
-                ?: product.optString("product_name").takeIf { it.isNotBlank() }
-            val nameAr = product.optString("product_name_ar").takeIf { it.isNotBlank() }
+            fun optNonBlank(key: String): String? =
+                if (product.isNull(key)) null else product.optString(key).trim().takeIf { it.isNotEmpty() }
+
+            val nameEn = optNonBlank("product_name_en") ?: optNonBlank("product_name")
+            val nameAr = optNonBlank("product_name_ar")
 
             // If neither language has a usable name, there's nothing useful to show.
             if (nameEn == null && nameAr == null) return@withContext null
@@ -67,8 +69,12 @@ object OpenFoodFactsApi {
                 unit = null,
                 itemCode = null
             )
-        } catch (e: Exception) {
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
             null
+        } finally {
+            connection?.disconnect()
         }
     }
 }

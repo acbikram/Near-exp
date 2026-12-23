@@ -19,6 +19,7 @@ import com.nearexpiry.manager.utils.EmbeddedBarcode
 import com.nearexpiry.manager.utils.PreferencesManager
 import com.nearexpiry.manager.utils.SoundManager
 import com.nearexpiry.manager.utils.StockProjectClassifier
+import com.nearexpiry.manager.utils.normalizeAsciiDigits
 import com.nearexpiry.manager.utils.DamageProjectClassifier
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -115,6 +116,7 @@ class ScanViewModel @Inject constructor(
         val editQuantity: Double = 1.0,
         /** Editable UOM / Unit Type for the selected recent-scan item. */
         val editUnit: String = "",
+        val editUnitModified: Boolean = false,
         /** Damage rows have no expiry date; keep their edit dialog saveable. */
         val editIsDamageItem: Boolean = false,
         // Delete confirm dialog state
@@ -136,6 +138,7 @@ class ScanViewModel @Inject constructor(
     val uiState: StateFlow<ScanUiState> = _uiState.asStateFlow()
 
     private var scanTimeoutJob = viewModelScope.launch { }
+    private var loadRecentScansJob: kotlinx.coroutines.Job? = null
     private var scanErrorSequence = 0L
 
     /** True while the current entry flow was started from manual entry
@@ -274,6 +277,7 @@ class ScanViewModel @Inject constructor(
                 pendingProductNameArabic = product.nameArabic,
                 pendingUnit = product.unit,
                 pendingItemCode = product.itemCode,
+                pendingEmbeddedQty = null,
                 onlineLookupState = OnlineLookupState.IDLE,
                 onlineProductName = null,
                 onlineProductNameArabic = null,
@@ -281,7 +285,16 @@ class ScanViewModel @Inject constructor(
             )
         }
         viewModelScope.launch {
-            if (passesStockRecheckGate(product)) {
+            if (!passesStockRecheckGate(product)) return@launch
+            val projectId = activeProjectManager.getActiveProjectId()
+            val existing = repository.findAllForItem(projectId, product.itemCode, product.barcode)
+            if (_uiState.value.isDamageMode) {
+                requestDamageQuantity()
+            } else if (existing.isNotEmpty()) {
+                soundManager.playDoubleBeep()
+                vibrateDouble()
+                _uiState.update { it.copy(existingEntries = existing, showExistingItemDialog = true) }
+            } else {
                 requestEntryForActiveProject()
             }
         }
@@ -370,8 +383,26 @@ class ScanViewModel @Inject constructor(
      * item code isn't in the catalog, warns the user and does not create it.
      */
     private fun handleEmbeddedBarcode(parsed: EmbeddedBarcode.Parsed) {
+        // Reserve pendingBarcode synchronously before launching the lookup so
+        // rapid follow-up frames cannot race past the guard in onBarcodeScanned.
+        _uiState.update {
+            it.copy(
+                detectedBarcode = parsed.itemCode,
+                scannerInactive = true,
+                pendingBarcode = parsed.itemCode,
+                pendingProductName = null,
+                pendingProductNameArabic = null,
+                pendingUnit = null,
+                pendingItemCode = null,
+                pendingEmbeddedQty = parsed.quantity,
+                onlineLookupState = OnlineLookupState.IDLE,
+                onlineProductName = null,
+                onlineProductNameArabic = null
+            )
+        }
         viewModelScope.launch {
             val product = productCatalogRepository.lookup(parsed.itemCode)
+            if (_uiState.value.pendingBarcode != parsed.itemCode) return@launch
             if (product == null) {
                 rejectBarcodeNotFound()
                 return@launch
@@ -382,17 +413,10 @@ class ScanViewModel @Inject constructor(
             vibrateSingle()
             _uiState.update {
                 it.copy(
-                    detectedBarcode = parsed.itemCode,
-                    scannerInactive = true,
-                    pendingBarcode = parsed.itemCode,
                     pendingProductName = product.name,
                     pendingProductNameArabic = product.nameArabic,
                     pendingUnit = product.unit,
-                    pendingItemCode = product.itemCode ?: parsed.itemCode,
-                    pendingEmbeddedQty = parsed.quantity,
-                    onlineLookupState = OnlineLookupState.IDLE,
-                    onlineProductName = null,
-                    onlineProductNameArabic = null
+                    pendingItemCode = product.itemCode ?: parsed.itemCode
                 )
             }
             // Same item already in this project? Show existing-entry chooser.
@@ -614,8 +638,8 @@ class ScanViewModel @Inject constructor(
     }
 
     fun onCartonNumberConfirmed(carton: String) {
-        val clean = carton.trim()
-        if (clean.isEmpty() || !clean.all { it.isDigit() }) return
+        val clean = carton.trim().normalizeAsciiDigits()
+        if (clean.isEmpty() || !clean.all { it in '0'..'9' }) return
         _uiState.update { it.copy(showCartonNumberDialog = false, pendingCartonNumber = clean) }
         viewModelScope.launch { saveDamageEntry(clean) }
     }
@@ -663,6 +687,8 @@ class ScanViewModel @Inject constructor(
             if (addQuantity) {
                 repository.updateItem(existing.copy(quantity = existing.quantity + state.duplicateNewQty, updatedAt = System.currentTimeMillis()).toEntity())
                 val saved = repository.getItemById(existing.id)
+                recordModeUse()
+                loadRecentScans()
                 resetAfterScan()
                 saved?.let(::showSavedConfirmation)
             } else {
@@ -687,8 +713,13 @@ class ScanViewModel @Inject constructor(
 
     private fun requestExpiryDate() {
         viewModelScope.launch {
-            _uiState.update { it.copy(showExpiryDialog = true) }
-            refreshInitialExpiry()
+            val todayIso = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
+            val remembered = if (_uiState.value.isDamageMode) {
+                ""
+            } else {
+                preferencesManager.getLastExpiryForToday(todayIso) ?: ""
+            }
+            _uiState.update { it.copy(initialExpiryDate = remembered, showExpiryDialog = true) }
         }
     }
 
@@ -712,12 +743,14 @@ class ScanViewModel @Inject constructor(
     fun onExpiryDateSelected(date: LocalDate) {
         val formatted = date.format(DateTimeFormatter.ISO_LOCAL_DATE)
         viewModelScope.launch {
-            val todayIso = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
-            preferencesManager.setLastExpiry(formatted, todayIso)
             if (_uiState.value.isDamageMode) {
                 _uiState.update { it.copy(pendingExpiryDate = formatted, pendingDamageReason = "Expiry", showExpiryDialog = false) }
                 requestCartonNumber()
-            } else applyExpiryDate(formatted)
+            } else {
+                val todayIso = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
+                preferencesManager.setLastExpiry(formatted, todayIso)
+                applyExpiryDate(formatted)
+            }
         }
     }
 
@@ -942,6 +975,7 @@ class ScanViewModel @Inject constructor(
                 editExpiryDate = item.expiryDate,
                 editQuantity = item.quantity,
                 editUnit = EditableUnitTypes.normalizedOrNull(item.unit.orEmpty()) ?: item.unit ?: "PCS",
+                editUnitModified = false,
                 editIsDamageItem = _uiState.value.isDamageMode &&
                     !item.damageReason.equals("Expiry", ignoreCase = true)
             )
@@ -958,7 +992,7 @@ class ScanViewModel @Inject constructor(
 
     fun updateEditUnit(value: String) {
         EditableUnitTypes.normalizedOrNull(value)?.let { allowedUnit ->
-            _uiState.update { it.copy(editUnit = allowedUnit) }
+            _uiState.update { it.copy(editUnit = allowedUnit, editUnitModified = true) }
         }
     }
 
@@ -966,12 +1000,16 @@ class ScanViewModel @Inject constructor(
         viewModelScope.launch {
             val state = _uiState.value
             val existing = repository.getItemById(state.editItemId) ?: return@launch
-            val selectedUnit = EditableUnitTypes.normalizedOrNull(state.editUnit) ?: "PCS"
-            // KG is the edit selector's legacy label; do not rewrite catalog KGS data.
-            val savedUnit = if (selectedUnit == "KG" && existing.unit.equals("KGS", ignoreCase = true)) {
+            val savedUnit = if (!state.editUnitModified) {
                 existing.unit
             } else {
-                selectedUnit
+                val selectedUnit = EditableUnitTypes.normalizedOrNull(state.editUnit) ?: "PCS"
+                // KG is the edit selector's legacy label; do not rewrite catalog KGS data.
+                if (selectedUnit == "KG" && existing.unit.equals("KGS", ignoreCase = true)) {
+                    existing.unit
+                } else {
+                    selectedUnit
+                }
             }
             val updated = existing.copy(
                 expiryDate = state.editExpiryDate,
@@ -1044,6 +1082,10 @@ class ScanViewModel @Inject constructor(
                 showDuplicateDialog = false,
                 showExistingItemDialog = false,
                 showExistingQtyDialog = false,
+                showDamageChoiceDialog = false,
+                showCartonNumberDialog = false,
+                showDamageDuplicateDialog = false,
+                showCatalogSearch = false,
                 existingEntries = emptyList(),
                 existingTargetId = 0,
                 pendingBarcode = "",
@@ -1083,11 +1125,13 @@ class ScanViewModel @Inject constructor(
     }
 
     private fun loadRecentScans() {
-        viewModelScope.launch {
+        loadRecentScansJob?.cancel()
+        loadRecentScansJob = viewModelScope.launch {
             val projectId = activeProjectManager.getActiveProjectId()
             val allItems = repository.getItemsOnce(projectId)
             val project = projectRepository.getProjectById(projectId)
-            val isStockProject = StockProjectClassifier.isStockProject(project?.isStockMode == true, project?.name)
+            val isStockProject = !com.nearexpiry.manager.utils.DamageProjectClassifier.isDamageProject(project?.name) &&
+                StockProjectClassifier.isStockProject(project?.isStockMode == true, project?.name)
             val recheckRowsByCode = if (isStockProject) {
                 recheckCodeStore.templateOrderedRows().associateBy { it.code }
             } else {
@@ -1106,11 +1150,13 @@ class ScanViewModel @Inject constructor(
                 emptyMap()
             }
             val items = allItems.sortedByDescending { it.createdAt }.take(20)
-            _uiState.update {
-                it.copy(
-                    recentScans = items,
-                    stockTotalQuantityByItem = stockTotalQuantityByItem
-                )
+            if (activeProjectManager.getActiveProjectId() == projectId) {
+                _uiState.update {
+                    it.copy(
+                        recentScans = items,
+                        stockTotalQuantityByItem = stockTotalQuantityByItem
+                    )
+                }
             }
         }
     }

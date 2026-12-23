@@ -49,8 +49,7 @@ class SnoozedReminderWorker @AssistedInject constructor(
 
         val expiry = ExpiryDateUtils.parseOrNull(item.expiryDate) ?: return Result.success()
         val daysLeft = ChronoUnit.DAYS.between(LocalDate.now(), expiry).toInt()
-        // Past expiry by now — the daily worker's "today" tier (or the user
-        // already handling it) takes over from here.
+        // Item is already past its expiry date — stop sending snoozed reminders.
         if (daysLeft < 0) return Result.success()
 
         NotificationHelper.createChannels(applicationContext)

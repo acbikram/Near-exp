@@ -98,29 +98,28 @@ object CompanyReportBuilder {
             .map { it.second }
     }
 
-    /** Filename like "Near_Expiry_1102_08,09 & 10 2026.xlsx" from selected months. */
-    fun fileName(branchId: String, selectedMonths: Set<YearMonth>): String {
+    private fun formatMonthRange(selectedMonths: Set<YearMonth>, separator: String, fileSafe: Boolean): String {
         val sorted = selectedMonths.sorted()
-        val year = sorted.lastOrNull()?.year ?: LocalDate.now().year
-        val tokens = sorted.map { it.token() }
-        val pretty = when {
-            tokens.isEmpty() -> ""
-            tokens.size == 1 -> tokens.first()
-            else -> tokens.dropLast(1).joinToString(",") + " & " + tokens.last()
+        if (sorted.isEmpty()) return LocalDate.now().year.toString()
+        val distinctYears = sorted.map { it.year }.distinct()
+        val tokens = if (distinctYears.size > 1) {
+            val slash = if (fileSafe) "-" else "/"
+            sorted.map { "${it.token()}$slash${it.year}" }
+        } else {
+            sorted.map { it.token() }
         }
-        return "Near_Expiry_${branchId}_$pretty $year.xlsx"
+        val pretty = when (tokens.size) {
+            1 -> tokens.first()
+            else -> tokens.dropLast(1).joinToString(separator) + " & " + tokens.last()
+        }
+        return if (distinctYears.size > 1) pretty else "$pretty ${distinctYears.first()}"
     }
 
+    /** Filename like "Near_Expiry_1102_08,09 & 10 2026.xlsx" from selected months. */
+    fun fileName(branchId: String, selectedMonths: Set<YearMonth>): String =
+        "Near_Expiry_${branchId}_${formatMonthRange(selectedMonths, ",", fileSafe = true)}.xlsx"
+
     /** Title like "Near Expiry Form Jubail 2 (Month Of 07, 08 & 09 2026)". */
-    fun title(branchName: String, selectedMonths: Set<YearMonth>): String {
-        val sorted = selectedMonths.sorted()
-        val year = sorted.lastOrNull()?.year ?: LocalDate.now().year
-        val tokens = sorted.map { it.token() }
-        val pretty = when {
-            tokens.isEmpty() -> ""
-            tokens.size == 1 -> tokens.first()
-            else -> tokens.dropLast(1).joinToString(", ") + " & " + tokens.last()
-        }
-        return "Near Expiry Form $branchName (Month Of $pretty $year)"
-    }
+    fun title(branchName: String, selectedMonths: Set<YearMonth>): String =
+        "Near Expiry Form $branchName (Month Of ${formatMonthRange(selectedMonths, ", ", fileSafe = false)})"
 }

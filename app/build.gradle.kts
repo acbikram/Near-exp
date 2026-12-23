@@ -33,12 +33,14 @@ android {
     // Release signing. The keystore + passwords come from environment
     // variables that the GitHub Actions workflow populates from repo secrets
     // (KEYSTORE_BASE64 is decoded to release.jks before the build). When those
-    // env vars are absent (e.g. a local debug build with no secrets), this
-    // config is left unconfigured and the release build falls back to the
-    // default debug signing, so local builds still work.
+    // env vars are absent (e.g. a local build with no secrets), this config
+    // is left unconfigured so local debug builds still work (release stays
+    // unsigned unless all signing vars are supplied).
     val keystoreFile = rootProject.file("release.jks")
     val hasReleaseKeystore = keystoreFile.exists() &&
-        !System.getenv("KEYSTORE_PASSWORD").isNullOrBlank()
+        !System.getenv("KEYSTORE_PASSWORD").isNullOrBlank() &&
+        !System.getenv("KEY_ALIAS").isNullOrBlank() &&
+        !System.getenv("KEY_PASSWORD").isNullOrBlank()
 
     signingConfigs {
         if (hasReleaseKeystore) {
@@ -107,7 +109,7 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.0")
 
     // WorkManager + Hilt integration for background notification worker
-    implementation("androidx.work:work-runtime-ktx:2.9.0")
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("androidx.hilt:hilt-work:1.2.0")
     kapt("androidx.hilt:hilt-compiler:1.2.0")
 

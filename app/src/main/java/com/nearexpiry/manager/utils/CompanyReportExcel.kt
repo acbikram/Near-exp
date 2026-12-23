@@ -39,33 +39,33 @@ object CompanyReportExcel {
     )
 
     private const val SIGNATURE_TEXT =
-        "Storekepeer                                                                      " +
+        "Storekeeper                                                                      " +
         "Supervisor                                                       " +
         "Accountant                                                               Area manager"
 
     fun write(out: OutputStream, rows: List<Row>, title: String) {
-        val zip = ZipOutputStream(out)
+        ZipOutputStream(out).use { zip ->
+            zip.putNextEntry(ZipEntry("[Content_Types].xml"))
+            zip.write(contentTypes().toByteArray(Charsets.UTF_8)); zip.closeEntry()
 
-        zip.putNextEntry(ZipEntry("[Content_Types].xml"))
-        zip.write(contentTypes().toByteArray()); zip.closeEntry()
+            zip.putNextEntry(ZipEntry("_rels/.rels"))
+            zip.write(rootRels().toByteArray(Charsets.UTF_8)); zip.closeEntry()
 
-        zip.putNextEntry(ZipEntry("_rels/.rels"))
-        zip.write(rootRels().toByteArray()); zip.closeEntry()
+            zip.putNextEntry(ZipEntry("xl/workbook.xml"))
+            zip.write(workbook().toByteArray(Charsets.UTF_8)); zip.closeEntry()
 
-        zip.putNextEntry(ZipEntry("xl/workbook.xml"))
-        zip.write(workbook().toByteArray()); zip.closeEntry()
+            zip.putNextEntry(ZipEntry("xl/_rels/workbook.xml.rels"))
+            zip.write(workbookRels().toByteArray(Charsets.UTF_8)); zip.closeEntry()
 
-        zip.putNextEntry(ZipEntry("xl/_rels/workbook.xml.rels"))
-        zip.write(workbookRels().toByteArray()); zip.closeEntry()
+            zip.putNextEntry(ZipEntry("xl/styles.xml"))
+            zip.write(styles().toByteArray(Charsets.UTF_8)); zip.closeEntry()
 
-        zip.putNextEntry(ZipEntry("xl/styles.xml"))
-        zip.write(styles().toByteArray()); zip.closeEntry()
+            zip.putNextEntry(ZipEntry("xl/worksheets/sheet1.xml"))
+            zip.write(sheet(rows, title).toByteArray(Charsets.UTF_8)); zip.closeEntry()
 
-        zip.putNextEntry(ZipEntry("xl/worksheets/sheet1.xml"))
-        zip.write(sheet(rows, title).toByteArray()); zip.closeEntry()
-
-        zip.finish()
-        zip.flush()
+            zip.finish()
+            zip.flush()
+        }
     }
 
     // ── Content types & relationships ──────────────────────────────────────

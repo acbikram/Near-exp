@@ -34,6 +34,8 @@ class AutoBackupWorker(
             // Preserve the existing notification scheduling watchdog.
             ExpiryNotificationWorker.ensureScheduled(applicationContext)
             Result.success()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (_: Exception) {
             // The app database remains the source of truth. A future scheduled
             // slot will attempt the local backup again without a retry loop.

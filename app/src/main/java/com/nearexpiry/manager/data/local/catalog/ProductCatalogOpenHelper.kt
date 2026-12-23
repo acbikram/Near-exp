@@ -3,10 +3,14 @@ package com.nearexpiry.manager.data.local.catalog
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.opencsv.CSVReaderBuilder
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
+import java.util.concurrent.locks.ReentrantReadWriteLock
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 /**
  * Manages the product catalog SQLite database.
@@ -31,12 +35,21 @@ class ProductCatalogOpenHelper @Inject constructor(
     companion object {
         private const val DB_NAME = "products.db"
         private const val SQLITE_VERSION = 1
+        private val REQUIRED_COLUMNS = setOf(
+            "barcode", "pos_code", "name_en", "name_ar", "uom", "barcode_type"
+        )
     }
 
     private val dbFile: File by lazy { context.getDatabasePath(DB_NAME) }
+    private val rwLock = ReentrantReadWriteLock()
 
     /** Read-only handle to the product catalog. Safe to call from a background thread. */
     fun openReadable(): SQLiteDatabase = readableDatabase
+
+    /** Executes [block] under the catalog read lock so queries never race with DB replacement. */
+    fun <T> withReadLock(block: (SQLiteDatabase) -> T): T = rwLock.read {
+        block(openReadable())
+    }
 
     override fun onCreate(db: SQLiteDatabase) {
         // Start with an empty catalog; lookups return null gracefully until
@@ -55,8 +68,10 @@ class ProductCatalogOpenHelper @Inject constructor(
 
     /** Number of products currently in the catalog (0 if empty/missing). */
     fun countProducts(): Int = try {
-        openReadable().rawQuery("SELECT COUNT(*) FROM products", null).use { c ->
-            if (c.moveToFirst()) c.getInt(0) else 0
+        withReadLock { db ->
+            db.rawQuery("SELECT COUNT(*) FROM products", null).use { c ->
+                if (c.moveToFirst()) c.getInt(0) else 0
+            }
         }
     } catch (_: Exception) { 0 }
 
@@ -69,15 +84,14 @@ class ProductCatalogOpenHelper @Inject constructor(
      *   • a prebuilt products.db SQLite file (swapped in directly).
      * Returns the number of products afterwards. Throws on an Excel/.xlsx file.
      */
-    @Synchronized
-    fun importCatalog(rawInput: java.io.InputStream): Int {
+    fun importCatalog(rawInput: java.io.InputStream): Int = rwLock.write {
         val input = java.io.BufferedInputStream(rawInput)
         input.mark(64)
         val prefix = ByteArray(16)
         val read = input.read(prefix).coerceAtLeast(0)
         input.reset()
         val head = String(prefix, 0, read, Charsets.ISO_8859_1)
-        return when {
+        when {
             head.startsWith("SQLite format 3") -> replaceWithSqlite(input)
             read >= 2 && prefix[0] == 'P'.code.toByte() && prefix[1] == 'K'.code.toByte() ->
                 throw IllegalArgumentException(
@@ -90,11 +104,31 @@ class ProductCatalogOpenHelper @Inject constructor(
     private fun replaceWithSqlite(input: java.io.InputStream): Int {
         close() // release our handle before swapping the file
         val tmp = File(dbFile.parentFile, "$DB_NAME.import_tmp")
-        tmp.outputStream().use { out -> input.copyTo(out) }
+        try {
+            tmp.outputStream().use { out -> input.copyTo(out) }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
 
-        // Validate it actually has a usable products table before committing.
+        // Validate schema, version, and readability before committing.
         val count = try {
-            SQLiteDatabase.openDatabase(tmp.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            SQLiteDatabase.openDatabase(tmp.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                val actualColumns = mutableSetOf<String>()
+                db.rawQuery("PRAGMA table_info(products)", null).use { c ->
+                    val nameIdx = c.getColumnIndex("name")
+                    while (c.moveToNext()) {
+                        if (nameIdx >= 0) actualColumns.add(c.getString(nameIdx).lowercase())
+                    }
+                }
+                val missing = REQUIRED_COLUMNS - actualColumns
+                require(missing.isEmpty()) {
+                    "Catalog DB is missing columns: ${missing.joinToString()}"
+                }
+                if (db.version > SQLITE_VERSION) {
+                    db.version = SQLITE_VERSION
+                }
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode)")
                 db.rawQuery("SELECT COUNT(*) FROM products", null).use { c ->
                     if (c.moveToFirst()) c.getInt(0) else 0
                 }
@@ -118,63 +152,64 @@ class ProductCatalogOpenHelper @Inject constructor(
      * replaced. Header names are matched case-insensitively and flexibly.
      */
     private fun replaceWithCsv(input: java.io.InputStream): Int {
-        val reader = input.bufferedReader(Charsets.UTF_8)
-        val lines = reader.readLines()
-        if (lines.isEmpty()) throw IllegalArgumentException("The CSV file is empty.")
-
-        val headerLine = lines.first().removePrefix("\uFEFF")
-        val header = parseCsvLine(headerLine).map { it.trim().lowercase() }
-
-        val idxBarcode = csvColumnIndex(header, "barcode", "bar code")
-        val idxPosCode = csvColumnIndex(header, "pos code", "poscode", "pos_code", "item code", "itemcode")
-        val idxNameEn  = csvColumnIndex(header, "english desc", "english description", "name_en", "name en", "description", "desc")
-        val idxNameAr  = csvColumnIndex(header, "arabic desc", "arabic description", "name_ar", "name ar")
-        val idxUom     = csvColumnIndex(header, "prm uom", "uom", "unit")
-        val idxType    = csvColumnIndex(header, "barcode type", "barcode_type", "type")
-
-        if (idxBarcode < 0 || idxPosCode < 0) {
-            throw IllegalArgumentException(
-                "CSV must have at least 'Barcode' and 'Pos Code' columns (header row).")
-        }
-
-        val db = writableDatabase
-        var count = 0
-        db.beginTransaction()
-        try {
-            db.execSQL("DELETE FROM products")
-            val stmt = db.compileStatement(
-                "INSERT INTO products (barcode, pos_code, name_en, name_ar, uom, barcode_type) VALUES (?,?,?,?,?,?)"
-            )
-            for (i in 1 until lines.size) {
-                val raw = lines[i]
-                if (raw.isBlank()) continue
-                val cols = parseCsvLine(raw)
-                val barcode = cols.getOrNull(idxBarcode)?.trim().orEmpty()
-                val posCode = cols.getOrNull(idxPosCode)?.trim().orEmpty()
-                if (barcode.isEmpty() && posCode.isEmpty()) continue
-
-                stmt.clearBindings()
-                stmt.bindString(1, barcode)
-                stmt.bindString(2, posCode)
-                bindOrNull(stmt, 3, if (idxNameEn >= 0) cols.getOrNull(idxNameEn)?.trim() else null)
-                bindOrNull(stmt, 4, if (idxNameAr >= 0) cols.getOrNull(idxNameAr)?.trim() else null)
-                bindOrNull(stmt, 5, if (idxUom >= 0) cols.getOrNull(idxUom)?.trim() else null)
-                bindOrNull(stmt, 6, if (idxType >= 0) cols.getOrNull(idxType)?.trim() else null)
-                stmt.executeInsert()
-                count++
+        val csvReader = CSVReaderBuilder(input.bufferedReader(Charsets.UTF_8)).build()
+        csvReader.use { reader ->
+            val rawHeader = reader.readNext()
+                ?: throw IllegalArgumentException("The CSV file is empty.")
+            val header = rawHeader.mapIndexed { idx, value ->
+                val cleaned = if (idx == 0) value.removePrefix("\uFEFF") else value
+                cleaned.trim().lowercase()
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
+
+            val idxBarcode = csvColumnIndex(header, "barcode", "bar code")
+            val idxPosCode = csvColumnIndex(header, "pos code", "poscode", "pos_code", "item code", "itemcode")
+            val idxNameEn  = csvColumnIndex(header, "english desc", "english description", "name_en", "name en", "description", "desc")
+            val idxNameAr  = csvColumnIndex(header, "arabic desc", "arabic description", "name_ar", "name ar")
+            val idxUom     = csvColumnIndex(header, "prm uom", "uom", "unit")
+            val idxType    = csvColumnIndex(header, "barcode type", "barcode_type", "type")
+
+            if (idxBarcode < 0 || idxPosCode < 0) {
+                throw IllegalArgumentException(
+                    "CSV must have at least 'Barcode' and 'Pos Code' columns (header row).")
+            }
+
+            val db = writableDatabase
+            var count = 0
+            db.beginTransaction()
+            try {
+                db.execSQL("DELETE FROM products")
+                db.compileStatement(
+                    "INSERT INTO products (barcode, pos_code, name_en, name_ar, uom, barcode_type) VALUES (?,?,?,?,?,?)"
+                ).use { stmt ->
+                    while (true) {
+                        val cols = reader.readNext() ?: break
+                        if (cols.all { it.isBlank() }) continue
+                        val barcode = cols.getOrNull(idxBarcode)?.trim().orEmpty()
+                        val posCode = cols.getOrNull(idxPosCode)?.trim().orEmpty()
+                        if (barcode.isEmpty() && posCode.isEmpty()) continue
+
+                        stmt.clearBindings()
+                        stmt.bindString(1, barcode)
+                        bindOrNull(stmt, 2, posCode)
+                        bindOrNull(stmt, 3, if (idxNameEn >= 0) cols.getOrNull(idxNameEn)?.trim() else null)
+                        bindOrNull(stmt, 4, if (idxNameAr >= 0) cols.getOrNull(idxNameAr)?.trim() else null)
+                        bindOrNull(stmt, 5, if (idxUom >= 0) cols.getOrNull(idxUom)?.trim() else null)
+                        bindOrNull(stmt, 6, if (idxType >= 0) cols.getOrNull(idxType)?.trim() else null)
+                        stmt.executeInsert()
+                        count++
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            return count
         }
-        return count
     }
 
     /** Exports every catalog row, preserving duplicate barcodes for EA/POS/CTN variants. */
-    @Synchronized
-    fun exportEntries(): List<ProductCatalogEntry> {
-        val db = openReadable()
-        return db.query(
+    fun exportEntries(): List<ProductCatalogEntry> = withReadLock { db ->
+        db.query(
             "products",
             arrayOf("barcode", "pos_code", "name_en", "name_ar", "uom", "barcode_type"),
             null, null, null, null, "rowid ASC"
@@ -200,8 +235,7 @@ class ProductCatalogOpenHelper @Inject constructor(
      * Upserts incoming rows by barcode + barcode type + POS code. Existing local-only
      * rows are retained, while matching rows are refreshed from the sending phone.
      */
-    @Synchronized
-    fun mergeEntries(entries: List<ProductCatalogEntry>) {
+    fun mergeEntries(entries: List<ProductCatalogEntry>) = rwLock.write {
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -219,7 +253,7 @@ class ProductCatalogOpenHelper @Inject constructor(
 
                 val values = android.content.ContentValues().apply {
                     put("barcode", entry.barcode)
-                    putNullable("pos_code", entry.posCode)
+                    putNullable("pos_code", entry.posCode?.takeIf { it.isNotEmpty() })
                     putNullable("name_en", entry.nameEn)
                     putNullable("name_ar", entry.nameAr)
                     putNullable("uom", entry.uom)
@@ -251,27 +285,5 @@ class ProductCatalogOpenHelper @Inject constructor(
             if (idx >= 0) return idx
         }
         return -1
-    }
-
-    /** Minimal CSV line parser handling quoted fields and escaped quotes. */
-    private fun parseCsvLine(line: String): List<String> {
-        val result = mutableListOf<String>()
-        val sb = StringBuilder()
-        var inQuotes = false
-        var i = 0
-        while (i < line.length) {
-            val c = line[i]
-            when {
-                c == '"' && inQuotes && i + 1 < line.length && line[i + 1] == '"' -> {
-                    sb.append('"'); i++
-                }
-                c == '"' -> inQuotes = !inQuotes
-                c == ',' && !inQuotes -> { result.add(sb.toString()); sb.setLength(0) }
-                else -> sb.append(c)
-            }
-            i++
-        }
-        result.add(sb.toString())
-        return result
     }
 }

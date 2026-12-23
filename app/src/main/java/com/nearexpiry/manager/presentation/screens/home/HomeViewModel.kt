@@ -220,7 +220,7 @@ class HomeViewModel @Inject constructor(
     /** Sets swipe order in Detail to match the current Home list. */
     fun prepareItemNavigation() {
         val state = _uiState.value
-        val items = if (state.isStockMode) state.recentScanItems else state.expiringSoonItems
+        val items = if (state.isStockMode || state.isDamageMode) state.recentScanItems else state.expiringSoonItems
         itemNavigationContext.set(items.map { it.id })
     }
 

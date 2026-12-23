@@ -575,7 +575,7 @@ class HistoryViewModel @Inject constructor(
 
     private fun moveSelected(up: Boolean) {
         val state = _uiState.value
-        if (state.sortOrder != SortOrder.NEWEST || state.selectedIds.isEmpty()) return
+        if (state.isStockMode || state.sortOrder != SortOrder.NEWEST || state.selectedIds.isEmpty()) return
 
         val list = state.filteredItems
         val selectedIndices = list.withIndex()
@@ -700,16 +700,17 @@ class HistoryViewModel @Inject constructor(
 
     fun confirmDeleteFilter() {
         viewModelScope.launch {
-            val itemsToDelete = _uiState.value.itemsInFilter
-            val ids = itemsToDelete.map { it.id }
-            repository.deleteItemsByIds(ids)
+            val state = _uiState.value
+            val ids = state.itemsInFilter.map { it.id }.toSet()
+            val originalItems = state.allItems.filter { it.id in ids }
+            repository.deleteItemsByIds(ids.toList())
             _uiState.update {
                 it.copy(
                     showDeleteFilterConfirm = false,
                     selectionMode = false,
                     selectedIds = emptySet(),
-                    undoDeleteItems = itemsToDelete,
-                    undoDeleteCount = itemsToDelete.size
+                    undoDeleteItems = originalItems,
+                    undoDeleteCount = originalItems.size
                 )
             }
         }
@@ -776,21 +777,31 @@ class HistoryViewModel @Inject constructor(
         val ids = _uiState.value.selectedIds.toList()
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            val merged = when (action) {
-                ProjectAction.COPY -> projectRepository.copyItemsToProject(ids, targetProjectId, mergeMode)
-                ProjectAction.MOVE -> projectRepository.moveItemsToProject(ids, targetProjectId, mergeMode)
-            }
-            val movedOrCopied = ids.size
-            val verb = if (action == ProjectAction.COPY) "Copied" else "Moved"
-            val msg = if (merged > 0) "$verb $movedOrCopied, merged $merged" else "$verb $movedOrCopied"
-            _uiState.update {
-                it.copy(
-                    projectActionMode = null,
-                    pendingTargetProjectId = null,
-                    selectionMode = false,
-                    selectedIds = emptySet(),
-                    copyMoveResult = msg
-                )
+            try {
+                val merged = when (action) {
+                    ProjectAction.COPY -> projectRepository.copyItemsToProject(ids, targetProjectId, mergeMode)
+                    ProjectAction.MOVE -> projectRepository.moveItemsToProject(ids, targetProjectId, mergeMode)
+                }
+                val movedOrCopied = ids.size
+                val verb = if (action == ProjectAction.COPY) "Copied" else "Moved"
+                val msg = if (merged > 0) "$verb $movedOrCopied, merged $merged" else "$verb $movedOrCopied"
+                _uiState.update {
+                    it.copy(
+                        projectActionMode = null,
+                        pendingTargetProjectId = null,
+                        selectionMode = false,
+                        selectedIds = emptySet(),
+                        copyMoveResult = msg
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        projectActionMode = null,
+                        pendingTargetProjectId = null,
+                        copyMoveResult = e.message ?: "Action failed"
+                    )
+                }
             }
         }
     }

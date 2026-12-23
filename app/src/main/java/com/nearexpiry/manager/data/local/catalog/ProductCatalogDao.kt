@@ -27,28 +27,29 @@ class ProductCatalogDao @Inject constructor(
      */
     suspend fun findByBarcode(barcode: String): ProductCatalogEntry? = withContext(Dispatchers.IO) {
         if (barcode.isBlank()) return@withContext null
-        val db = openHelper.openReadable()
-        val order = "CASE barcode_type WHEN 'EA' THEN 0 WHEN 'POS' THEN 1 WHEN 'CTN' THEN 2 ELSE 3 END"
+        openHelper.withReadLock { db ->
+            val order = "CASE barcode_type WHEN 'EA' THEN 0 WHEN 'POS' THEN 1 WHEN 'CTN' THEN 2 ELSE 3 END"
 
-        // 1. Exact match
-        queryOneByBarcode(db, barcode, order)?.let { return@withContext it }
+            // 1. Exact match
+            queryOneByBarcode(db, barcode, order)?.let { return@withReadLock it }
 
-        // 2. Strip leading zeros (e.g. "0072714834561" -> "72714834561")
-        val stripped = barcode.trimStart('0')
-        if (stripped.isNotEmpty() && stripped != barcode) {
-            queryOneByBarcode(db, stripped, order)?.let { return@withContext it }
-        }
-
-        // 3 & 4. Zero-pad up to 13 digits (EAN-13 normalization) — handles a
-        // scanner that strips zeros while the DB stores them padded.
-        if (barcode.isNotEmpty() && barcode.all { it.isDigit() } && barcode.length < 13) {
-            for (len in (barcode.length + 1)..13) {
-                val padded = barcode.padStart(len, '0')
-                queryOneByBarcode(db, padded, order)?.let { return@withContext it }
+            // 2. Strip leading zeros (e.g. "0072714834561" -> "72714834561")
+            val stripped = barcode.trimStart('0')
+            if (stripped.isNotEmpty() && stripped != barcode) {
+                queryOneByBarcode(db, stripped, order)?.let { return@withReadLock it }
             }
-        }
 
-        null
+            // 3 & 4. Zero-pad up to 13 digits (EAN-13 normalization) — handles a
+            // scanner that strips zeros while the DB stores them padded.
+            if (barcode.isNotEmpty() && barcode.all { it.isDigit() } && barcode.length < 13) {
+                for (len in (barcode.length + 1)..13) {
+                    val padded = barcode.padStart(len, '0')
+                    queryOneByBarcode(db, padded, order)?.let { return@withReadLock it }
+                }
+            }
+
+            null
+        }
     }
 
     private fun queryOneByBarcode(
@@ -69,18 +70,20 @@ class ProductCatalogDao @Inject constructor(
      * same pos_code can also have multiple barcode_type rows.
      */
     suspend fun findByPosCode(posCode: String): ProductCatalogEntry? = withContext(Dispatchers.IO) {
-        val db = openHelper.openReadable()
-        db.query(
-            "products",
-            columns,
-            "pos_code = ?",
-            arrayOf(posCode),
-            null,
-            null,
-            "CASE barcode_type WHEN 'EA' THEN 0 WHEN 'POS' THEN 1 WHEN 'CTN' THEN 2 ELSE 3 END",
-            "1"
-        ).use { cursor ->
-            if (cursor.moveToFirst()) cursor.toProductCatalogEntry() else null
+        if (posCode.isBlank()) return@withContext null
+        openHelper.withReadLock { db ->
+            db.query(
+                "products",
+                columns,
+                "pos_code = ?",
+                arrayOf(posCode),
+                null,
+                null,
+                "CASE barcode_type WHEN 'EA' THEN 0 WHEN 'POS' THEN 1 WHEN 'CTN' THEN 2 ELSE 3 END",
+                "1"
+            ).use { cursor ->
+                if (cursor.moveToFirst()) cursor.toProductCatalogEntry() else null
+            }
         }
     }
 
@@ -109,20 +112,21 @@ class ProductCatalogDao @Inject constructor(
         val q = query.trim()
         if (q.isEmpty()) return@withContext emptyList()
         val like = "%$q%"
-        val db = openHelper.openReadable()
-        db.query(
-            "products",
-            columns,
-            "name_en LIKE ? OR name_ar LIKE ? OR pos_code LIKE ? OR barcode LIKE ?",
-            arrayOf(like, like, like, like),
-            null,
-            null,
-            "CASE barcode_type WHEN 'EA' THEN 0 WHEN 'POS' THEN 1 WHEN 'CTN' THEN 2 ELSE 3 END",
-            limit.toString()
-        ).use { cursor ->
-            val out = ArrayList<ProductCatalogEntry>(cursor.count)
-            while (cursor.moveToNext()) out.add(cursor.toProductCatalogEntry())
-            out
+        openHelper.withReadLock { db ->
+            db.query(
+                "products",
+                columns,
+                "name_en LIKE ? OR name_ar LIKE ? OR pos_code LIKE ? OR barcode LIKE ?",
+                arrayOf(like, like, like, like),
+                null,
+                null,
+                "CASE barcode_type WHEN 'EA' THEN 0 WHEN 'POS' THEN 1 WHEN 'CTN' THEN 2 ELSE 3 END",
+                limit.toString()
+            ).use { cursor ->
+                val out = ArrayList<ProductCatalogEntry>(cursor.count)
+                while (cursor.moveToNext()) out.add(cursor.toProductCatalogEntry())
+                out
+            }
         }
     }
 

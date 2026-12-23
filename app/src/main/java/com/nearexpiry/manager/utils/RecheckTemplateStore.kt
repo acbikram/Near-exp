@@ -3,6 +3,8 @@ package com.nearexpiry.manager.utils
 import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
@@ -17,35 +19,47 @@ import javax.inject.Singleton
 class RecheckTemplateStore @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
+    private val mutex = Mutex()
+
     private val templateFile: File
         get() = File(context.filesDir, "stock_recheck_master.xlsx")
 
     suspend fun replace(bytes: ByteArray) = withContext(Dispatchers.IO) {
         require(bytes.isNotEmpty()) { "The Stock Recheck Excel file is empty." }
-        val target = templateFile
-        val temporary = File(target.parentFile, "${target.name}.tmp")
-        temporary.outputStream().use { it.write(bytes) }
-        if (target.exists() && !target.delete()) {
-            error("Unable to replace the previous Stock Recheck Excel file.")
-        }
-        if (!temporary.renameTo(target)) {
-            temporary.delete()
-            error("Unable to save the Stock Recheck Excel file.")
+        mutex.withLock {
+            val target = templateFile
+            val temporary = File(target.parentFile, "${target.name}.tmp")
+            try {
+                temporary.outputStream().use { it.write(bytes) }
+                if (!temporary.renameTo(target)) {
+                    temporary.copyTo(target, overwrite = true)
+                    temporary.delete()
+                }
+            } catch (e: Exception) {
+                temporary.delete()
+                throw e
+            }
         }
     }
 
     suspend fun read(): ByteArray? = withContext(Dispatchers.IO) {
-        templateFile.takeIf(File::exists)?.readBytes()
+        mutex.withLock {
+            templateFile.takeIf(File::exists)?.readBytes()
+        }
     }
 
     suspend fun hasTemplate(): Boolean = withContext(Dispatchers.IO) {
-        templateFile.exists() && templateFile.length() > 0L
+        mutex.withLock {
+            templateFile.exists() && templateFile.length() > 0L
+        }
     }
 
     /** Removes only the saved Stock Recheck Excel template. */
     suspend fun delete() = withContext(Dispatchers.IO) {
-        if (templateFile.exists() && !templateFile.delete()) {
-            error("Unable to delete the Stock Recheck Excel file.")
+        mutex.withLock {
+            if (templateFile.exists() && !templateFile.delete()) {
+                error("Unable to delete the Stock Recheck Excel file.")
+            }
         }
     }
 }

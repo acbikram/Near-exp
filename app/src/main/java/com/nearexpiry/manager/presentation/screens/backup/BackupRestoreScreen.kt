@@ -451,6 +451,7 @@ fun BackupRestoreScreen(
                         )
                     }
                 }
+            }
 
             if (uiState.isLoading) {
                 Box(
@@ -477,7 +478,6 @@ fun BackupRestoreScreen(
             }
         }
     }
-}
 
     if (uiState.error != null) {
         LaunchedEffect(uiState.error) {
@@ -851,7 +851,7 @@ private fun BackupExpandableSection(
 }
 
 private val driveTimestampFormatter: DateTimeFormatter =
-    DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm")
+    DateTimeFormatter.ofPattern("dd MMM yyyy, HH:mm", java.util.Locale.US)
 
 private fun formatDriveTimestamp(timestampMillis: Long): String = runCatching {
     Instant.ofEpochMilli(timestampMillis)

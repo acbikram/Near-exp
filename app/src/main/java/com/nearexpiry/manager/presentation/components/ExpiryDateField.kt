@@ -29,6 +29,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import com.nearexpiry.manager.R
+import com.nearexpiry.manager.utils.normalizeAsciiDigits
 import java.time.YearMonth
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -50,16 +51,16 @@ fun ExpiryDateField(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
-    val initial = remember { splitDate(value) }
     val scope = rememberCoroutineScope()
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
-    var year by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+    val initial = remember(value) { splitDate(value) }
+    var year by rememberSaveable(value, stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(initial[0]))
     }
-    var month by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+    var month by rememberSaveable(value, stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(initial[1]))
     }
-    var day by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+    var day by rememberSaveable(value, stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(initial[2]))
     }
 
@@ -89,7 +90,7 @@ fun ExpiryDateField(
             nextMonth != null && nextMonth in 1..12 &&
             nextDay != null && nextDay in 1..nextMaxDay
         ) {
-            onValueChange("%04d-%02d-%02d".format(nextYear, nextMonth, nextDay))
+            onValueChange(String.format(java.util.Locale.US, "%04d-%02d-%02d", nextYear, nextMonth, nextDay))
         }
     }
 
@@ -112,7 +113,7 @@ fun ExpiryDateField(
         } else current
 
     fun digits(input: String, maxLength: Int): String =
-        input.filter(Char::isDigit).take(maxLength)
+        input.normalizeAsciiDigits().filter { it in '0'..'9' }.take(maxLength)
 
     fun normalizedValue(input: TextFieldValue, maxLength: Int): TextFieldValue {
         val text = digits(input.text, maxLength)
@@ -145,7 +146,7 @@ fun ExpiryDateField(
                 modifier = Modifier
                     .width(104.dp)
                     .onFocusChanged { focus ->
-                        year = selectAllOnFocus(year)
+                        if (focus.isFocused) year = selectAllOnFocus(year)
                         requestEditorIntoView(focus)
                     }
             )
@@ -178,7 +179,7 @@ fun ExpiryDateField(
                 modifier = Modifier
                     .width(80.dp)
                     .onFocusChanged { focus ->
-                        month = selectAllOnFocus(month)
+                        if (focus.isFocused) month = selectAllOnFocus(month)
                         requestEditorIntoView(focus)
                     }
             )
@@ -202,7 +203,7 @@ fun ExpiryDateField(
                 modifier = Modifier
                     .width(80.dp)
                     .onFocusChanged { focus ->
-                        day = selectAllOnFocus(day)
+                        if (focus.isFocused) day = selectAllOnFocus(day)
                         requestEditorIntoView(focus)
                     }
             )
@@ -218,9 +219,9 @@ fun ExpiryDateField(
 
 /** Splits "yyyy-MM-dd" into [year, month, day]; tolerates blanks/partials. */
 private fun splitDate(value: String): List<String> {
-    val segs = value.split("-")
-    val year = segs.getOrNull(0)?.filter(Char::isDigit)?.take(4) ?: ""
-    val month = segs.getOrNull(1)?.filter(Char::isDigit)?.take(2) ?: ""
-    val day = segs.getOrNull(2)?.filter(Char::isDigit)?.take(2) ?: ""
+    val segs = value.normalizeAsciiDigits().split("-")
+    val year = segs.getOrNull(0)?.filter { it in '0'..'9' }?.take(4) ?: ""
+    val month = segs.getOrNull(1)?.filter { it in '0'..'9' }?.take(2) ?: ""
+    val day = segs.getOrNull(2)?.filter { it in '0'..'9' }?.take(2) ?: ""
     return listOf(year, month, day)
 }

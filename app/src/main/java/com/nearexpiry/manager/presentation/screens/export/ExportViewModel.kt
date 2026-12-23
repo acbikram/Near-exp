@@ -511,7 +511,7 @@ class ExportViewModel @Inject constructor(
         return Instant.ofEpochMilli(firstScannedAt)
             .atZone(ZoneId.systemDefault())
             .toLocalDate()
-            .format(DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+            .format(DateTimeFormatter.ofPattern("dd.MM.yyyy", java.util.Locale.US))
     }
 
     fun shareAsCsv(context: Context) {

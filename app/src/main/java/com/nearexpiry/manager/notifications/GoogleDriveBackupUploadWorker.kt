@@ -13,6 +13,7 @@ import com.nearexpiry.manager.R
 import com.nearexpiry.manager.utils.AutoBackup
 import com.nearexpiry.manager.utils.GoogleDriveBackupManager
 import com.nearexpiry.manager.utils.PreferencesManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
@@ -35,6 +36,7 @@ class GoogleDriveBackupUploadWorker(
             // User interaction cannot happen from a Worker. The local file and
             // pending name remain intact until the screen launches consent.
             attempt.authorizationRequired -> Result.success()
+            attempt.permanentFailure || runAttemptCount >= MAX_RETRY_ATTEMPTS -> Result.failure()
             else -> Result.retry()
         }
     }
@@ -43,12 +45,14 @@ class GoogleDriveBackupUploadWorker(
         data class UploadAttempt(
             val uploaded: Boolean,
             val error: String? = null,
-            val authorizationRequired: Boolean = false
+            val authorizationRequired: Boolean = false,
+            val permanentFailure: Boolean = false
         )
 
         private const val KEY_BACKUP_NAME = "backup_name"
         private const val WORK_PREFIX = "google_drive_backup_"
         private const val WORK_TAG = "google_drive_backup_upload"
+        private const val MAX_RETRY_ATTEMPTS = 5
 
         /**
          * Runs a single Drive attempt immediately. Transient errors are handed
@@ -57,7 +61,7 @@ class GoogleDriveBackupUploadWorker(
          */
         suspend fun uploadImmediatelyOrQueue(context: Context, backupName: String): UploadAttempt {
             val attempt = attemptUpload(context.applicationContext, backupName)
-            if (!attempt.uploaded && !attempt.authorizationRequired) {
+            if (!attempt.uploaded && !attempt.authorizationRequired && !attempt.permanentFailure) {
                 enqueue(context.applicationContext, backupName)
             }
             return attempt
@@ -71,26 +75,45 @@ class GoogleDriveBackupUploadWorker(
                 }
                 try {
                     val bytes = AutoBackup.readBackup(context, backupName)
-                        ?: throw IllegalStateException("The local backup file is unavailable")
+                    if (bytes == null) {
+                        val error = "The local backup file is unavailable"
+                        preferences.clearGoogleDrivePendingBackupIfMatches(backupName)
+                        preferences.setGoogleDriveLastUploadError(error)
+                        return@withContext UploadAttempt(
+                            uploaded = false,
+                            error = error,
+                            permanentFailure = true
+                        )
+                    }
                     GoogleDriveBackupManager(context, preferences).uploadBackup(backupName, bytes)
                     preferences.clearGoogleDrivePendingBackupIfMatches(backupName)
                     preferences.clearGoogleDriveLastUploadError()
                     preferences.setGoogleDriveConsentRequired(false)
                     preferences.setGoogleDriveLastSuccess(backupName, System.currentTimeMillis())
                     UploadAttempt(uploaded = true)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: GoogleDriveBackupManager.DriveAuthorizationRequiredException) {
                     val error = context.getString(R.string.google_drive_permission_required)
-                    preferences.setGoogleDrivePendingBackupName(backupName)
+                    setPendingBackupIfNotNewer(preferences, backupName)
                     preferences.setGoogleDriveLastUploadError(error)
                     preferences.setGoogleDriveConsentRequired(true)
                     UploadAttempt(uploaded = false, error = error, authorizationRequired = true)
                 } catch (e: Exception) {
                     val error = e.message?.take(220) ?: "Google Drive upload could not be completed"
-                    preferences.setGoogleDrivePendingBackupName(backupName)
+                    setPendingBackupIfNotNewer(preferences, backupName)
                     preferences.setGoogleDriveLastUploadError(error)
-                    UploadAttempt(uploaded = false, error = error)
+                    val permanent = error.contains("HTTP 400") || error.contains("HTTP 404")
+                    UploadAttempt(uploaded = false, error = error, permanentFailure = permanent)
                 }
             }
+
+        private suspend fun setPendingBackupIfNotNewer(preferences: PreferencesManager, backupName: String) {
+            val current = preferences.getGoogleDrivePendingBackupName()
+            if (current.isNullOrBlank() || backupName >= current) {
+                preferences.setGoogleDrivePendingBackupName(backupName)
+            }
+        }
 
         fun enqueue(context: Context, backupName: String) {
             val request = OneTimeWorkRequestBuilder<GoogleDriveBackupUploadWorker>()
