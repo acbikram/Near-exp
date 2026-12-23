@@ -17,7 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.navigation.NavController
 import com.nearexpiry.manager.R
-import com.nearexpiry.manager.presentation.components.Code39Barcode
+import com.nearexpiry.manager.presentation.components.Code128Barcode
 import com.nearexpiry.manager.presentation.components.ExpiryDateField
 import com.nearexpiry.manager.presentation.components.UnitTypeSelector
 import com.nearexpiry.manager.presentation.screens.detail.viewmodel.DetailViewModel
@@ -88,7 +88,6 @@ fun DetailScreen(
                         val isArabic = LanguageManager.isArabic()
                         val today = java.time.LocalDate.now()
                         val expiry = ExpiryDateUtils.parseOrNull(item.expiryDate)
-                        val displayExpiryDate = ExpiryDateUtils.toItemDetailsDate(item.expiryDate)
                         val expiryDateLabel = ExpiryDateUtils.toDisplayLabelDate(item.expiryDate)
                         val (expiryLabel, expiryColor) = when {
                             expiry?.isBefore(today) == true -> stringResource(R.string.expired) to ErrorRed
@@ -246,29 +245,16 @@ fun DetailScreen(
                                         color = OrangeAccent
                                     )
                                     HorizontalDivider(color = CyanAccent.copy(alpha = 0.35f))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Column(modifier = Modifier.weight(0.85f)) {
-                                            Text(
-                                                text = stringResource(R.string.item_expiry_date),
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = CyanAccent
-                                            )
-                                            Text(
-                                                text = expiryDateLabel,
-                                                style = MaterialTheme.typography.titleLarge,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-                                        Code39Barcode(
-                                            value = displayExpiryDate,
-                                            modifier = Modifier.weight(1.15f),
-                                            narrowWidthDp = 1.35f,
-                                            heightDp = 52f,
-                                            showText = false
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        Text(
+                                            text = stringResource(R.string.item_expiry_date),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = CyanAccent
+                                        )
+                                        Text(
+                                            text = expiryDateLabel,
+                                            style = MaterialTheme.typography.titleLarge,
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
                                     }
                                 }
@@ -290,7 +276,7 @@ fun DetailScreen(
                         }
                     }
                     // Keep the item-code barcode immediately available for
-                    // scanner-to-PC workflows, as requested.
+                    // scanner-to-PC workflows, rendered as Code 128 for broad PDA support.
                     val loadedItem = uiState.item!!
                     val scanValue = loadedItem.itemCode?.takeIf { it.isNotBlank() } ?: loadedItem.barcode
                     Column {
@@ -300,7 +286,7 @@ fun DetailScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(Modifier.height(6.dp))
-                        Code39Barcode(
+                        Code128Barcode(
                             value = scanValue,
                             modifier = Modifier.fillMaxWidth(),
                             onSwipeLeft = { viewModel.goToNext() },
