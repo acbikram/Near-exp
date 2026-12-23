@@ -3,6 +3,7 @@ package com.nearexpiry.manager.presentation.screens.export
 import android.Manifest
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -162,16 +163,21 @@ fun ExportScreen(
     }
 
     val itemsToExport = uiState.itemsToExport
+    val selectedProjectsCount = uiState.matchingProjects.count { it.project.id in uiState.selectedProjectIds }
     // Stock export always writes the entire selected Recheck template, while
     // normal projects export the current filtered/selected item list.
-    val visibleExportRecordCount = if (uiState.isStockMode) {
-        uiState.stockTemplateRecordCount
-    } else {
-        itemsToExport.size
+    val visibleExportRecordCount = when {
+        uiState.useProjectExport -> uiState.selectedProjectRecordCount
+        uiState.isStockMode -> uiState.stockTemplateRecordCount
+        else -> itemsToExport.size
     }
     // A selected Stock Recheck template can be exported even before any scan:
     // every template row then receives physical quantity zero.
-    val canExport = !uiState.isExporting && if (uiState.isStockMode) true else itemsToExport.isNotEmpty()
+    val canExport = !uiState.isExporting && when {
+        uiState.useProjectExport -> selectedProjectsCount > 0
+        uiState.isStockMode -> true
+        else -> itemsToExport.isNotEmpty()
+    }
 
     val saveMimeType = if (uiState.isStockMode || uiState.isDamageMode) {
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -185,6 +191,13 @@ fun ExportScreen(
             if (uiState.isStockMode) viewModel.exportStockReportToUri(context, uri)
             else if (uiState.isDamageMode) viewModel.exportDamageReportToUri(context, uri)
             else viewModel.exportToUri(context, uri)
+        }
+    }
+    val folderSaveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            viewModel.exportSelectedProjectsToTreeUri(context, treeUri)
         }
     }
 
@@ -210,13 +223,22 @@ fun ExportScreen(
                 }
                 item {
                     Text(
-                        stringResource(R.string.total_records_count_format, visibleExportRecordCount),
+                        if (uiState.useProjectExport) {
+                            stringResource(
+                                R.string.export_projects_count_format,
+                                selectedProjectsCount,
+                                visibleExportRecordCount
+                            )
+                        } else {
+                            stringResource(R.string.total_records_count_format, visibleExportRecordCount)
+                        },
                         style = MaterialTheme.typography.bodyLarge.copy(color = SubtleGray)
                     )
                 }
 
                 // ── Export Selected Data Only toggle ─────────────────────
                 item {
+                    val dataToggleEnabled = !uiState.useProjectExport
                     GlassSectionCard {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Row(
@@ -227,13 +249,14 @@ fun ExportScreen(
                                 Text(
                                     stringResource(R.string.export_selected_data_only),
                                     style = MaterialTheme.typography.titleMedium.copy(
-                                        color = CyanAccent,
+                                        color = if (dataToggleEnabled) CyanAccent else SubtleGray,
                                         fontWeight = FontWeight.Bold
                                     )
                                 )
                                 Switch(
-                                    checked = uiState.useSelectiveExport,
+                                    checked = uiState.useSelectiveExport && dataToggleEnabled,
                                     onCheckedChange = viewModel::setUseSelectiveExport,
+                                    enabled = dataToggleEnabled,
                                     colors = SwitchDefaults.colors(
                                         checkedThumbColor = GreenAccent,
                                         checkedTrackColor = GreenAccent.copy(alpha = 0.4f)
@@ -241,7 +264,14 @@ fun ExportScreen(
                                 )
                             }
 
-                            if (uiState.useSelectiveExport) {
+                            if (!dataToggleEnabled) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    stringResource(R.string.export_selected_data_disabled_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = SubtleGray
+                                )
+                            } else if (uiState.useSelectiveExport) {
                                 Spacer(Modifier.height(12.dp))
 
                                 // ── Mode selector ──────────────────────────
@@ -282,7 +312,7 @@ fun ExportScreen(
                 }
 
                 // ── Select Items mode: checkable list of every record ─────
-                if (uiState.useSelectiveExport && uiState.exportMode == ExportMode.SELECT_ITEMS) {
+                if (!uiState.useProjectExport && uiState.useSelectiveExport && uiState.exportMode == ExportMode.SELECT_ITEMS) {
                     item {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -304,6 +334,95 @@ fun ExportScreen(
                             checked = selectItem.id in uiState.selectedItemIds,
                             onToggle = { viewModel.toggleItemSelection(selectItem.id) }
                         )
+                    }
+                }
+
+                // ── Export Selected Projects toggle ───────────────────────
+                item {
+                    GlassSectionCard {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    stringResource(R.string.export_selected_projects),
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        color = CyanAccent,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                )
+                                Switch(
+                                    checked = uiState.useProjectExport,
+                                    onCheckedChange = viewModel::setUseProjectExport,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = GreenAccent,
+                                        checkedTrackColor = GreenAccent.copy(alpha = 0.4f)
+                                    )
+                                )
+                            }
+
+                            if (uiState.useProjectExport) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    stringResource(R.string.export_selected_projects_note),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            Spacer(Modifier.height(12.dp))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                stringResource(
+                                    R.string.export_projects_count_format,
+                                    selectedProjectsCount,
+                                    uiState.selectedProjectRecordCount
+                                ),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    color = if (selectedProjectsCount == 0) MaterialTheme.colorScheme.error else GreenAccent,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        }
+                    }
+                }
+
+                // ── Selected Projects checklist ───────────────────────────
+                if (uiState.useProjectExport) {
+                    if (uiState.matchingProjects.isEmpty()) {
+                        item {
+                            Text(
+                                stringResource(R.string.export_projects_none_matching),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = SubtleGray
+                            )
+                        }
+                    } else {
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { viewModel.selectAllProjectsForExport() },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text(stringResource(R.string.export_select_all)) }
+                                OutlinedButton(
+                                    onClick = { viewModel.clearAllProjectsForExport() },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text(stringResource(R.string.export_clear_all)) }
+                            }
+                        }
+                        items(uiState.matchingProjects, key = { "project_${it.project.id}" }) { option ->
+                            SelectableExportProjectRow(
+                                option = option,
+                                checked = option.project.id in uiState.selectedProjectIds,
+                                onToggle = { viewModel.toggleProjectSelection(option.project.id) }
+                            )
+                        }
                     }
                 }
 
@@ -331,13 +450,18 @@ fun ExportScreen(
                 item {
                     Spacer(Modifier.height(4.dp))
                     GlassActionButton(
-                        label = if (uiState.isStockMode) stringResource(R.string.save_stock_check_excel) else if (uiState.isDamageMode) stringResource(R.string.save_damage_excel) else stringResource(R.string.save_csv),
+                        label = when {
+                            uiState.useProjectExport -> stringResource(R.string.save_excel_files)
+                            uiState.isStockMode -> stringResource(R.string.save_stock_check_excel)
+                            uiState.isDamageMode -> stringResource(R.string.save_damage_excel)
+                            else -> stringResource(R.string.save_csv)
+                        },
                         icon = Icons.Default.Save,
                         onClick = {
-                            if (uiState.isDamageMode) {
-                                viewModel.startDamageExport(ExportViewModel.ReportDestination.DAMAGE_SAVE)
-                            } else {
-                                saveLauncher.launch(
+                            when {
+                                uiState.useProjectExport -> viewModel.startMultiProjectExport(ExportViewModel.ReportDestination.MULTI_SAVE)
+                                uiState.isDamageMode -> viewModel.startDamageExport(ExportViewModel.ReportDestination.DAMAGE_SAVE)
+                                else -> saveLauncher.launch(
                                     if (uiState.isStockMode) viewModel.buildStockReportFilename()
                                     else viewModel.buildCsvFilename()
                                 )
@@ -349,12 +473,20 @@ fun ExportScreen(
                 }
                 item {
                     GlassActionButton(
-                        label = if (uiState.isStockMode) stringResource(R.string.share_stock_check_excel) else if (uiState.isDamageMode) stringResource(R.string.share_damage_excel) else stringResource(R.string.share_csv),
+                        label = when {
+                            uiState.useProjectExport -> stringResource(R.string.share_excel_files)
+                            uiState.isStockMode -> stringResource(R.string.share_stock_check_excel)
+                            uiState.isDamageMode -> stringResource(R.string.share_damage_excel)
+                            else -> stringResource(R.string.share_csv)
+                        },
                         icon = Icons.Default.Share,
                         onClick = {
-                            if (uiState.isStockMode) viewModel.generateStockReport(context)
-                            else if (uiState.isDamageMode) viewModel.startDamageExport(ExportViewModel.ReportDestination.SHARE)
-                            else viewModel.shareAsCsv(context)
+                            when {
+                                uiState.useProjectExport -> viewModel.startMultiProjectExport(ExportViewModel.ReportDestination.SHARE)
+                                uiState.isStockMode -> viewModel.generateStockReport(context)
+                                uiState.isDamageMode -> viewModel.startDamageExport(ExportViewModel.ReportDestination.SHARE)
+                                else -> viewModel.shareAsCsv(context)
+                            }
                         },
                         enabled = canExport,
                         tone = GlassActionTone.Neutral
@@ -362,7 +494,27 @@ fun ExportScreen(
                 }
                 item {
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                    if (uiState.isStockMode) {
+                    if (uiState.useProjectExport) {
+                        Text(
+                            text = stringResource(R.string.export_selected_projects_note),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                        GlassActionButton(
+                            label = when (uiState.sendToPcState) {
+                                ExportViewModel.SendToPcState.SEARCHING -> stringResource(R.string.searching_pc)
+                                ExportViewModel.SendToPcState.SENDING -> stringResource(R.string.sending_to_pc)
+                                else -> stringResource(R.string.send_excel_files_to_pc)
+                            },
+                            icon = Icons.Default.Computer,
+                            onClick = { viewModel.startMultiProjectExport(ExportViewModel.ReportDestination.PC) },
+                            enabled = canExport &&
+                                uiState.sendToPcState != ExportViewModel.SendToPcState.SEARCHING &&
+                                uiState.sendToPcState != ExportViewModel.SendToPcState.SENDING,
+                            tone = GlassActionTone.Neutral
+                        )
+                    } else if (uiState.isStockMode) {
                         Text(
                             text = stringResource(R.string.stock_check_excel_title),
                             style = MaterialTheme.typography.titleMedium.copy(color = CyanAccent, fontWeight = FontWeight.Bold)
@@ -493,6 +645,25 @@ fun ExportScreen(
         }
     }
 
+    if (uiState.multiSaveReady) {
+        LaunchedEffect(uiState.multiSaveReady) {
+            viewModel.consumeMultiExportReady()
+            folderSaveLauncher.launch(null)
+        }
+    }
+    if (uiState.multiShareReady) {
+        LaunchedEffect(uiState.multiShareReady) {
+            viewModel.consumeMultiExportReady()
+            viewModel.shareSelectedProjects(context)
+        }
+    }
+    if (uiState.multiPcReady) {
+        LaunchedEffect(uiState.multiPcReady) {
+            viewModel.consumeMultiExportReady()
+            viewModel.sendSelectedProjectsToPc(context)
+        }
+    }
+
     uiState.shareFileUri?.let { uri ->
         LaunchedEffect(uri) {
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
@@ -515,6 +686,33 @@ fun ExportScreen(
             }
             context.startActivity(Intent.createChooser(sendIntent, context.getString(R.string.make_excel_file)))
             viewModel.consumeReportFileUri()
+        }
+    }
+
+    // ── Multi-project Excel files: share all separate .xlsx files ──────────
+    if (uiState.reportFileUris.isNotEmpty()) {
+        LaunchedEffect(uiState.reportFileUris) {
+            val uris = uiState.reportFileUris
+            val mime = MultiProjectExportHelper.XLSX_MIME
+            val sendIntent = if (uris.size == 1) {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = mime
+                    putExtra(Intent.EXTRA_STREAM, uris.first())
+                    clipData = ClipData.newRawUri(null, uris.first())
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } else {
+                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = mime
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                    clipData = ClipData.newRawUri(null, uris.first()).apply {
+                        uris.drop(1).forEach { addItem(ClipData.Item(it)) }
+                    }
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+            context.startActivity(Intent.createChooser(sendIntent, context.getString(R.string.share_excel_files)))
+            viewModel.consumeReportFileUris()
         }
     }
 
@@ -685,12 +883,21 @@ fun ExportScreen(
             projectName = uiState.projectName,
             pairedDevices = uiState.bluetoothDevices,
             isBusy = uiState.bluetoothSyncBusy,
+            selectedProjectCount = if (uiState.useProjectExport) selectedProjectsCount else null,
             statusMessage = when (uiState.bluetoothSyncResult) {
                 BluetoothSyncResult.SUCCESS -> stringResource(R.string.bluetooth_sync_complete)
-                BluetoothSyncResult.IMPORTED -> stringResource(
-                    R.string.bluetooth_sync_imported_format,
-                    uiState.bluetoothImportedProjectName.orEmpty()
-                )
+                BluetoothSyncResult.IMPORTED -> if (uiState.bluetoothImportedProjectCount > 1) {
+                    stringResource(
+                        R.string.bluetooth_sync_imported_multi_format,
+                        uiState.bluetoothImportedProjectCount,
+                        uiState.bluetoothImportedProjectName.orEmpty()
+                    )
+                } else {
+                    stringResource(
+                        R.string.bluetooth_sync_imported_format,
+                        uiState.bluetoothImportedProjectName.orEmpty()
+                    )
+                }
                 BluetoothSyncResult.FAILURE -> stringResource(
                     R.string.bluetooth_sync_failed_format,
                     uiState.bluetoothSyncError.orEmpty()
@@ -916,6 +1123,56 @@ private fun SelectableExportItemRow(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectableExportProjectRow(
+    option: ExportProjectOption,
+    checked: Boolean,
+    onToggle: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp)
+            .border(
+                width = if (checked) 1.5.dp else 1.dp,
+                color = if (checked) CyanAccent else CyanAccent.copy(alpha = 0.30f),
+                shape = RoundedCornerShape(16.dp)
+            ),
+        onClick = onToggle,
+        colors = CardDefaults.cardColors(
+            containerColor = if (checked) MaterialTheme.colorScheme.primaryContainer else SurfaceDark
+        ),
+        shape = RoundedCornerShape(16.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(
+                checked = checked,
+                onCheckedChange = { onToggle() },
+                colors = CheckboxDefaults.colors(checkedColor = CyanAccent)
+            )
+            Spacer(Modifier.width(4.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = option.project.name,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        color = CyanAccent,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    maxLines = 1
+                )
+                Text(
+                    text = stringResource(R.string.export_project_items_count_format, option.itemCount),
+                    style = MaterialTheme.typography.bodySmall.copy(color = GreenAccent)
+                )
             }
         }
     }

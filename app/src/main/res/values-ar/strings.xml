@@ -150,6 +150,22 @@
     <string name="export_select_all">تحديد الكل</string>
     <string name="export_clear_all">إلغاء التحديد</string>
     <string name="export_record_count_format">سيتم تصدير %1$d سجل</string>
+    <string name="export_selected_projects">تصدير المشاريع المحددة</string>
+    <string name="export_selected_projects_note">ملف Excel منفصل لكل مشروع (جميع البيانات بدون اختيار الأشهر)</string>
+    <string name="export_selected_data_disabled_hint">أوقف تصدير المشاريع المحددة لتصفية العناصر</string>
+    <string name="export_projects_count_format">تم تحديد %1$d مشروع · %2$d سجل</string>
+    <string name="export_project_items_count_format">%1$d سجل</string>
+    <string name="export_projects_none_matching">لا توجد مشاريع مطابقة لهذا الوضع.</string>
+    <string name="save_excel_files">حفظ ملفات Excel</string>
+    <string name="share_excel_files">مشاركة ملفات Excel</string>
+    <string name="send_excel_files_to_pc">إرسال ملفات Excel إلى الكمبيوتر</string>
+    <string name="export_projects_summary_format">تم تصدير %1$d ملف Excel</string>
+    <string name="export_projects_empty_error">المشاريع المحددة لا تحتوي على سجلات قابلة للتصدير.</string>
+    <string name="export_projects_folder_error">تعذّر إنشاء الملفات في المجلد المحدد.</string>
+    <string name="export_projects_sent_pc_format">تم إرسال %1$d/%2$d ملف إلى %3$s</string>
+    <string name="bluetooth_sync_projects_count_format">تم تحديد %1$d مشروع</string>
+    <string name="bluetooth_sync_working_batch">جارٍ نقل المشاريع…</string>
+    <string name="bluetooth_sync_imported_multi_format">تم استيراد %1$d مشاريع: %2$s</string>
 
     <!-- ── شاشة النسخ الاحتياطي والاستعادة ────────────────────────────── -->
     <string name="backup_restore">نسخ احتياطي واستعادة</string>

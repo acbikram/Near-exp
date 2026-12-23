@@ -150,6 +150,22 @@
     <string name="export_select_all">Select All</string>
     <string name="export_clear_all">Clear All</string>
     <string name="export_record_count_format">%1$d record(s) will be exported</string>
+    <string name="export_selected_projects">Export Selected Projects</string>
+    <string name="export_selected_projects_note">Separate Excel file per project (all data, no month filter)</string>
+    <string name="export_selected_data_disabled_hint">Turn off Export Selected Projects to filter items</string>
+    <string name="export_projects_count_format">%1$d project(s) · %2$d record(s) selected</string>
+    <string name="export_project_items_count_format">%1$d record(s)</string>
+    <string name="export_projects_none_matching">No matching projects found for this mode.</string>
+    <string name="save_excel_files">Save Excel Files</string>
+    <string name="share_excel_files">Share Excel Files</string>
+    <string name="send_excel_files_to_pc">Send Excel Files to PC</string>
+    <string name="export_projects_summary_format">Exported %1$d Excel file(s)</string>
+    <string name="export_projects_empty_error">Selected projects have no exportable records.</string>
+    <string name="export_projects_folder_error">Unable to create files in the selected folder.</string>
+    <string name="export_projects_sent_pc_format">Sent %1$d/%2$d file(s) to %3$s</string>
+    <string name="bluetooth_sync_projects_count_format">%1$d project(s) selected</string>
+    <string name="bluetooth_sync_working_batch">Transferring projects…</string>
+    <string name="bluetooth_sync_imported_multi_format">Imported %1$d projects: %2$s</string>
 
     <!-- ── Backup &amp; Restore screen ─────────────────────────────────── -->
     <string name="backup_restore">Backup &amp; Restore</string>

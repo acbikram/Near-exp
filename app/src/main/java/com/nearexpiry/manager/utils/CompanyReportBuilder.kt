@@ -119,7 +119,24 @@ object CompanyReportBuilder {
     fun fileName(branchId: String, selectedMonths: Set<YearMonth>): String =
         "Near_Expiry_${branchId}_${formatMonthRange(selectedMonths, ",", fileSafe = true)}.xlsx"
 
+    /** Filename tagged with [projectName] for multi-project Excel exports. */
+    fun fileName(branchId: String, selectedMonths: Set<YearMonth>, projectName: String): String {
+        val safe = projectName.trim()
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .replace(Regex("\\s+"), "_")
+            .trim('_')
+            .ifEmpty { "Project" }
+        return "Near_Expiry_${safe}_${branchId}_${formatMonthRange(selectedMonths, ",", fileSafe = true)}.xlsx"
+    }
+
     /** Title like "Near Expiry Form Jubail 2 (Month Of 07, 08 & 09 2026)". */
     fun title(branchName: String, selectedMonths: Set<YearMonth>): String =
         "Near Expiry Form $branchName (Month Of ${formatMonthRange(selectedMonths, ", ", fileSafe = false)})"
+
+    /** Title tagged with [projectName] for multi-project Excel exports. */
+    fun title(branchName: String, selectedMonths: Set<YearMonth>, projectName: String): String {
+        val clean = projectName.trim()
+        val label = if (clean.isEmpty()) branchName else "$branchName - $clean"
+        return title(label, selectedMonths)
+    }
 }

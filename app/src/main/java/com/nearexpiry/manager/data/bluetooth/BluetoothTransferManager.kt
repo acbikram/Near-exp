@@ -14,6 +14,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.util.UUID
@@ -112,6 +114,80 @@ class BluetoothTransferManager @Inject constructor(
                 }
             }
             Result.success(model)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            if (!currentCoroutineContext().isActive) {
+                throw CancellationException("Bluetooth transfer cancelled", error)
+            }
+            Result.failure(error)
+        } finally {
+            activeCancel.set(null)
+        }
+    }
+
+    /** Sends one or more selected projects in a single RFCOMM frame (single model for 1 project for backwards compatibility). */
+    @SuppressLint("MissingPermission")
+    suspend fun sendBatch(deviceAddress: String, models: List<ProjectTransferModel>): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            try {
+                require(models.isNotEmpty()) { "Select at least one project to send" }
+                if (models.size == 1) return@withContext send(deviceAddress, models.first())
+                check(hasBluetoothPermission()) { "Bluetooth permission required" }
+                val batch = ProjectBatchTransferModel(projects = models).also { it.validate().getOrThrow() }
+                withTimeout(SOCKET_TIMEOUT_MS.toLong()) {
+                    val adapter = BluetoothAdapter.getDefaultAdapter()
+                        ?: error("Bluetooth is not available on this device")
+                    val device = adapter.getRemoteDevice(deviceAddress)
+                    adapter.cancelDiscovery()
+                    device.createRfcommSocketToServiceRecord(SERVICE_UUID).use { socket ->
+                        activeCancel.set { runCatching { socket.close() } }
+                        socket.connect()
+                        writeFrame(
+                            socket.outputStream,
+                            json.encodeToString(ProjectBatchTransferModel.serializer(), batch)
+                        )
+                        readAck(socket.inputStream)
+                        activeCancel.compareAndSet(activeCancel.get(), null)
+                    }
+                }
+                Result.success(Unit)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                if (!currentCoroutineContext().isActive) {
+                    throw CancellationException("Bluetooth transfer cancelled", error)
+                }
+                Result.failure(error)
+            } finally {
+                activeCancel.set(null)
+            }
+        }
+
+    /** Receives either a single legacy project transfer or a multi-project batch transfer. */
+    @SuppressLint("MissingPermission")
+    suspend fun receiveProjects(): Result<List<ProjectTransferModel>> = withContext(Dispatchers.IO) {
+        try {
+            check(hasBluetoothPermission()) { "Bluetooth permission required" }
+            val models = withTimeout(SOCKET_TIMEOUT_MS.toLong()) {
+                val adapter = BluetoothAdapter.getDefaultAdapter()
+                    ?: error("Bluetooth is not available on this device")
+                adapter.listenUsingRfcommWithServiceRecord(SERVICE_NAME, SERVICE_UUID).use { server ->
+                    activeCancel.set { runCatching { server.close() } }
+                    server.accept().use { socket ->
+                        activeCancel.set {
+                            runCatching { server.close() }
+                            runCatching { socket.close() }
+                        }
+                        val payload = readFrame(socket.inputStream)
+                        val decoded = decodeProjectsPayload(payload, json)
+                        // Acknowledge only after decoding and validating all projects.
+                        writeAck(socket.outputStream)
+                        decoded
+                    }
+                }
+            }
+            Result.success(models)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
@@ -254,5 +330,21 @@ class BluetoothTransferManager @Inject constructor(
         private const val MAX_FRAME_BYTES = 50 * 1024 * 1024
         private const val ACK_BYTE = 0x06 // ASCII ACK
         private val SERVICE_UUID: UUID = UUID.fromString("7d7c9e1e-8b5b-4cb6-9d2f-76d4bb2c2a01")
+
+        internal fun decodeProjectsPayload(
+            payload: String,
+            json: Json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        ): List<ProjectTransferModel> {
+            val protocol = runCatching {
+                json.parseToJsonElement(payload).jsonObject["protocol"]?.jsonPrimitive?.content
+            }.getOrNull()
+            return if (protocol == ProjectBatchTransferModel.PROTOCOL) {
+                val batch = json.decodeFromString(ProjectBatchTransferModel.serializer(), payload)
+                batch.validate().getOrThrow().projects
+            } else {
+                val single = json.decodeFromString(ProjectTransferModel.serializer(), payload)
+                listOf(single.validate().getOrThrow())
+            }
+        }
     }
 }

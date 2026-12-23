@@ -3,12 +3,15 @@ package com.nearexpiry.manager.presentation.screens.export
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.nearexpiry.manager.R
 import com.nearexpiry.manager.data.bluetooth.BluetoothTransferManager
 import com.nearexpiry.manager.data.bluetooth.ProjectTransferRepository
 import com.nearexpiry.manager.domain.model.ExpiryItem
+import com.nearexpiry.manager.domain.model.Project
 import com.nearexpiry.manager.domain.repository.ExpiryRepository
 import com.nearexpiry.manager.domain.repository.ProjectRepository
 import com.nearexpiry.manager.utils.ActiveProjectManager
@@ -29,12 +32,14 @@ import com.nearexpiry.manager.utils.StockProjectClassifier
 import com.nearexpiry.manager.utils.DamageProjectClassifier
 import com.nearexpiry.manager.utils.DamageReportExcel
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.time.Instant
@@ -47,6 +52,45 @@ import javax.inject.Inject
 enum class ExportMode { BY_FILTER, SELECT_ITEMS }
 
 enum class BluetoothSyncResult { IDLE, SUCCESS, IMPORTED, FAILURE }
+
+data class ExportProjectOption(
+    val project: Project,
+    val itemCount: Int
+)
+
+internal object MultiProjectExportHelper {
+    const val XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+    enum class ProjectKind { NEAR_EXPIRY, STOCK, DAMAGE }
+
+    fun classify(isStockFlag: Boolean, projectName: String?): ProjectKind = when {
+        DamageProjectClassifier.isDamageProject(projectName) -> ProjectKind.DAMAGE
+        StockProjectClassifier.isStockProject(isStockFlag, projectName) -> ProjectKind.STOCK
+        else -> ProjectKind.NEAR_EXPIRY
+    }
+
+    fun sanitizeFileStem(raw: String, fallback: String): String =
+        raw.trim()
+            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .replace(Regex("\\s+"), " ")
+            .trim('.', ' ', '_')
+            .ifEmpty { fallback }
+
+    /** Ensures case-insensitive unique filenames across multiple exported projects. */
+    fun uniqueFileName(fileName: String, usedLower: MutableSet<String>): String {
+        val candidate = fileName.trim()
+        if (usedLower.add(candidate.lowercase())) return candidate
+        val dot = candidate.lastIndexOf('.')
+        val stem = if (dot > 0) candidate.substring(0, dot) else candidate
+        val ext = if (dot > 0) candidate.substring(dot) else ""
+        var index = 2
+        while (true) {
+            val next = "${stem}_$index$ext"
+            if (usedLower.add(next.lowercase())) return next
+            index++
+        }
+    }
+}
 
 val EXPORT_UNIT_OPTIONS = listOf("PCS", "OFR", "CTN", "KGS")
 
@@ -140,8 +184,24 @@ class ExportViewModel @Inject constructor(
         val dateFrom: LocalDate? = null,
         val dateTo: LocalDate? = null,
         /** Hand-picked item IDs for ExportMode.SELECT_ITEMS. */
-        val selectedItemIds: Set<Long> = emptySet()
+        val selectedItemIds: Set<Long> = emptySet(),
+
+        // ── Selected-projects export (separate Excel per project) ───────
+        val useProjectExport: Boolean = false,
+        val matchingProjects: List<ExportProjectOption> = emptyList(),
+        val selectedProjectIds: Set<Long> = emptySet(),
+        val multiSaveReady: Boolean = false,
+        val multiShareReady: Boolean = false,
+        val multiPcReady: Boolean = false,
+        /** URIs for multi-file Excel sharing via ACTION_SEND_MULTIPLE. */
+        val reportFileUris: List<Uri> = emptyList(),
+        val bluetoothImportedProjectCount: Int = 0
     ) {
+        val selectedProjectRecordCount: Int
+            get() = matchingProjects
+                .filter { it.project.id in selectedProjectIds }
+                .sumOf { it.itemCount }
+
         /**
          * The exact set of items that will be written to the CSV given the
          * current selective-export settings. When [useSelectiveExport] is
@@ -179,6 +239,7 @@ class ExportViewModel @Inject constructor(
 
     init {
         observeItems()
+        observeProjects()
         observeTemplateRecordCount()
     }
 
@@ -213,6 +274,44 @@ class ExportViewModel @Inject constructor(
                             allItems = items,
                             totalRecords = items.size,
                             selectedItemIds = state.selectedItemIds.intersect(validIds)
+                        )
+                    }
+                }
+        }
+    }
+
+    /** Keeps the project checklist filtered to projects matching the active mode with live record counts. */
+    private fun observeProjects() {
+        viewModelScope.launch {
+            val activeItemsTick = activeProjectManager.activeProjectIdFlow
+                .flatMapLatest { id -> repository.getAllItems(id).map { id } }
+            combine(
+                activeItemsTick,
+                projectRepository.getAllProjects()
+            ) { activeId, allProjects -> activeId to allProjects }
+                .catch { e -> _uiState.update { it.copy(error = e.message) } }
+                .collect { (activeId, allProjects) ->
+                    val activeProject = allProjects.firstOrNull { it.id == activeId }
+                    val activeKind = MultiProjectExportHelper.classify(
+                        isStockFlag = activeProject?.isStockMode == true,
+                        projectName = activeProject?.name
+                    )
+                    val filtered = allProjects.filter { p ->
+                        MultiProjectExportHelper.classify(p.isStockMode, p.name) == activeKind
+                    }
+                    val options = withContext(Dispatchers.IO) {
+                        filtered.map { project ->
+                            ExportProjectOption(
+                                project = project,
+                                itemCount = repository.getItemsOnce(project.id).size
+                            )
+                        }
+                    }
+                    _uiState.update { state ->
+                        val validIds = options.map { it.project.id }.toSet()
+                        state.copy(
+                            matchingProjects = options,
+                            selectedProjectIds = state.selectedProjectIds.intersect(validIds)
                         )
                     }
                 }
@@ -277,19 +376,21 @@ class ExportViewModel @Inject constructor(
                     bluetoothSyncBusy = true,
                     bluetoothSyncResult = BluetoothSyncResult.IDLE,
                     bluetoothSyncError = null,
-                    bluetoothImportedProjectName = null
+                    bluetoothImportedProjectName = null,
+                    bluetoothImportedProjectCount = 0
                 )
             }
-            val result = bluetoothTransferManager.receive()
+            val result = bluetoothTransferManager.receiveProjects()
             result.fold(
-                onSuccess = { model ->
-                    runCatching { projectTransferRepository.importAsNewProject(model) }
-                        .onSuccess {
+                onSuccess = { models ->
+                    runCatching { projectTransferRepository.importAllAsNewProjects(models) }
+                        .onSuccess { names ->
                             _uiState.update {
                                 it.copy(
                                     bluetoothSyncBusy = false,
                                     bluetoothSyncResult = BluetoothSyncResult.IMPORTED,
-                                    bluetoothImportedProjectName = model.project.name
+                                    bluetoothImportedProjectName = names.joinToString(", "),
+                                    bluetoothImportedProjectCount = names.size
                                 )
                             }
                         }
@@ -324,22 +425,35 @@ class ExportViewModel @Inject constructor(
                     bluetoothSyncBusy = true,
                     bluetoothSyncResult = BluetoothSyncResult.IDLE,
                     bluetoothSyncError = null,
-                    bluetoothImportedProjectName = null
+                    bluetoothImportedProjectName = null,
+                    bluetoothImportedProjectCount = 0
                 )
             }
-            val projectId = activeProjectManager.activeProjectIdFlow.first()
-            val model = projectTransferRepository.exportProject(projectId)
-            if (model == null) {
-                _uiState.update {
-                    it.copy(
-                        bluetoothSyncBusy = false,
-                        bluetoothSyncResult = BluetoothSyncResult.FAILURE,
-                        bluetoothSyncError = "The active project could not be found"
-                    )
+            val state = _uiState.value
+            val sendResult = if (state.useProjectExport) {
+                val orderedIds = state.matchingProjects
+                    .map { it.project.id }
+                    .filter { it in state.selectedProjectIds }
+                if (orderedIds.isEmpty()) {
+                    Result.failure(IllegalArgumentException("Select at least one project to send"))
+                } else {
+                    val models = projectTransferRepository.exportProjects(orderedIds)
+                    if (models.isEmpty()) {
+                        Result.failure(IllegalStateException("Selected projects could not be found"))
+                    } else {
+                        bluetoothTransferManager.sendBatch(device.address, models)
+                    }
                 }
-                return@launch
+            } else {
+                val projectId = activeProjectManager.activeProjectIdFlow.first()
+                val model = projectTransferRepository.exportProject(projectId)
+                if (model == null) {
+                    Result.failure(IllegalStateException("The active project could not be found"))
+                } else {
+                    bluetoothTransferManager.send(device.address, model)
+                }
             }
-            bluetoothTransferManager.send(device.address, model).fold(
+            sendResult.fold(
                 onSuccess = {
                     _uiState.update {
                         it.copy(
@@ -364,7 +478,36 @@ class ExportViewModel @Inject constructor(
     // ── Selective export controls ───────────────────────────────────────────
 
     fun setUseSelectiveExport(enabled: Boolean) {
-        _uiState.update { it.copy(useSelectiveExport = enabled) }
+        _uiState.update { state ->
+            if (enabled && state.useProjectExport) state
+            else state.copy(useSelectiveExport = enabled)
+        }
+    }
+
+    fun setUseProjectExport(enabled: Boolean) {
+        _uiState.update { state ->
+            state.copy(
+                useProjectExport = enabled,
+                useSelectiveExport = if (enabled) false else state.useSelectiveExport
+            )
+        }
+    }
+
+    fun toggleProjectSelection(projectId: Long) {
+        _uiState.update { state ->
+            val current = state.selectedProjectIds
+            state.copy(selectedProjectIds = if (projectId in current) current - projectId else current + projectId)
+        }
+    }
+
+    fun selectAllProjectsForExport() {
+        _uiState.update { state ->
+            state.copy(selectedProjectIds = state.matchingProjects.map { it.project.id }.toSet())
+        }
+    }
+
+    fun clearAllProjectsForExport() {
+        _uiState.update { it.copy(selectedProjectIds = emptySet()) }
     }
 
     fun setExportMode(mode: ExportMode) {
@@ -653,7 +796,7 @@ class ExportViewModel @Inject constructor(
 
     // ── Company Near-Expiry report (.xlsm) ─────────────────────────────────
 
-    enum class ReportDestination { SHARE, PC, DAMAGE_SAVE }
+    enum class ReportDestination { SHARE, PC, DAMAGE_SAVE, MULTI_SAVE }
 
     /** Opens the Branch ID prompt, pre-filling the last-used ID. [destination]
      *  decides whether the generated file is shared or sent to the PC. */
@@ -675,11 +818,48 @@ class ExportViewModel @Inject constructor(
         }
     }
 
+    /** Starts exporting all selected projects (no month picker for Near Expiry; no Branch ID prompt for Stock). */
+    fun startMultiProjectExport(destination: ReportDestination) {
+        val state = _uiState.value
+        val selectedCount = state.matchingProjects.count { it.project.id in state.selectedProjectIds }
+        if (selectedCount == 0) {
+            _uiState.update { it.copy(error = "Select at least one project to export.") }
+            return
+        }
+        if (state.isStockMode) {
+            _uiState.update {
+                it.copy(
+                    reportDestination = destination,
+                    multiSaveReady = destination == ReportDestination.MULTI_SAVE,
+                    multiShareReady = destination == ReportDestination.SHARE,
+                    multiPcReady = destination == ReportDestination.PC
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            val last = preferencesManager.getLastBranchId()
+            _uiState.update {
+                it.copy(
+                    showBranchIdDialog = true,
+                    lastBranchId = last,
+                    reportDestination = destination,
+                    multiSaveReady = false,
+                    multiShareReady = false,
+                    multiPcReady = false
+                )
+            }
+        }
+    }
+
     fun dismissBranchIdDialog() {
         _uiState.update { it.copy(showBranchIdDialog = false) }
     }
     fun consumeDamageExportReady() {
         _uiState.update { it.copy(damageSaveReady = false, damageShareReady = false, damagePcReady = false) }
+    }
+    fun consumeMultiExportReady() {
+        _uiState.update { it.copy(multiSaveReady = false, multiShareReady = false, multiPcReady = false) }
     }
 
     fun dismissMonthPicker() {
@@ -706,6 +886,20 @@ class ExportViewModel @Inject constructor(
                 return@launch
             }
             preferencesManager.setLastBranchId(id)
+            if (_uiState.value.useProjectExport) {
+                _uiState.update {
+                    it.copy(
+                        showBranchIdDialog = false,
+                        pendingBranchId = id,
+                        pendingBranchName = branch.name,
+                        pendingBranchArea = branch.area,
+                        multiSaveReady = it.reportDestination == ReportDestination.MULTI_SAVE,
+                        multiShareReady = it.reportDestination == ReportDestination.SHARE,
+                        multiPcReady = it.reportDestination == ReportDestination.PC
+                    )
+                }
+                return@launch
+            }
             if (_uiState.value.isDamageMode) {
                 _uiState.update {
                     it.copy(
@@ -799,6 +993,233 @@ class ExportViewModel @Inject constructor(
 
     fun consumeReportFileUri() {
         _uiState.update { it.copy(reportFileUri = null) }
+    }
+
+    fun consumeReportFileUris() {
+        _uiState.update { it.copy(reportFileUris = emptyList()) }
+    }
+
+    private data class GeneratedProjectExcel(
+        val fileName: String,
+        val bytes: ByteArray
+    )
+
+    /**
+     * Generates one standalone Excel workbook per selected project with all
+     * records inside each project (never merging rows across projects and
+     * never asking for month selection in Near Expiry mode).
+     */
+    private suspend fun buildSelectedProjectExcels(context: Context): List<GeneratedProjectExcel> {
+        val state = _uiState.value
+        val selectedProjects = state.matchingProjects
+            .map { it.project }
+            .filter { it.id in state.selectedProjectIds }
+        if (selectedProjects.isEmpty()) return emptyList()
+
+        val usedNames = mutableSetOf<String>()
+        val results = mutableListOf<GeneratedProjectExcel>()
+        val arabic = LanguageManager.isArabic()
+        val branchId = state.pendingBranchId
+        val branchName = state.pendingBranchName
+        val branchArea = state.pendingBranchArea
+        val damageBranch = DamageReportExcel.BranchInfo(
+            area = branchArea,
+            id = branchId,
+            name = branchName
+        )
+
+        for (project in selectedProjects) {
+            val items = withContext(Dispatchers.IO) { repository.getItemsOnce(project.id) }
+            val stem = MultiProjectExportHelper.sanitizeFileStem(project.name, "Project")
+            when {
+                state.isStockMode -> {
+                    val export = buildStockTemplateExport(items)
+                    val fileName = MultiProjectExportHelper.uniqueFileName(
+                        "${stem}_Recheck_${export.dateLabel}.xlsx",
+                        usedNames
+                    )
+                    results += GeneratedProjectExcel(fileName, export.workbook)
+                }
+                state.isDamageMode -> {
+                    if (items.isEmpty()) continue
+                    val bytes = withContext(Dispatchers.Default) {
+                        ByteArrayOutputStream().also { out ->
+                            DamageReportExcel.write(out, items, damageBranch, project.name)
+                        }.toByteArray()
+                    }
+                    val fileName = MultiProjectExportHelper.uniqueFileName("$stem.xlsx", usedNames)
+                    results += GeneratedProjectExcel(fileName, bytes)
+                }
+                else -> {
+                    val allMonths = CompanyReportBuilder.availableMonths(items).toSet()
+                    if (allMonths.isEmpty()) continue
+                    val rows = CompanyReportBuilder.buildRows(
+                        items = items,
+                        selectedMonths = allMonths,
+                        area = branchArea,
+                        branchId = branchId,
+                        branchName = branchName,
+                        arabic = arabic
+                    )
+                    if (rows.isEmpty()) continue
+                    val title = CompanyReportBuilder.title(branchName, allMonths, project.name)
+                    val bytes = withContext(Dispatchers.Default) {
+                        ByteArrayOutputStream().also { out ->
+                            CompanyReportExcel.write(out, rows, title)
+                        }.toByteArray()
+                    }
+                    val fileName = MultiProjectExportHelper.uniqueFileName(
+                        CompanyReportBuilder.fileName(branchId, allMonths, project.name),
+                        usedNames
+                    )
+                    results += GeneratedProjectExcel(fileName, bytes)
+                }
+            }
+        }
+
+        if (results.isEmpty()) {
+            error(context.getString(R.string.export_projects_empty_error))
+        }
+        return results
+    }
+
+    /** Saves each selected project's Excel file into the user-picked folder (SAF tree URI). */
+    fun exportSelectedProjectsToTreeUri(context: Context, treeUri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isExporting = true, error = null, success = false) }
+            try {
+                val files = buildSelectedProjectExcels(context)
+                val written = withContext(Dispatchers.IO) {
+                    val resolver = context.contentResolver
+                    val parentDocUri = DocumentsContract.buildDocumentUriUsingTree(
+                        treeUri,
+                        DocumentsContract.getTreeDocumentId(treeUri)
+                    )
+                    var count = 0
+                    for (doc in files) {
+                        val targetUri = DocumentsContract.createDocument(
+                            resolver,
+                            parentDocUri,
+                            MultiProjectExportHelper.XLSX_MIME,
+                            doc.fileName
+                        ) ?: error(context.getString(R.string.export_projects_folder_error))
+                        resolver.openOutputStream(targetUri)?.use { out ->
+                            out.write(doc.bytes)
+                        } ?: error(context.getString(R.string.export_projects_folder_error))
+                        count++
+                    }
+                    count
+                }
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        reportSummary = context.getString(R.string.export_projects_summary_format, written)
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isExporting = false, error = e.message ?: "Export failed") }
+            }
+        }
+    }
+
+    /** Generates one Excel file per selected project and exposes FileProvider URIs for sharing. */
+    fun shareSelectedProjects(context: Context) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isExporting = true, error = null, reportFileUris = emptyList()) }
+            try {
+                val files = buildSelectedProjectExcels(context)
+                val uris = withContext(Dispatchers.IO) {
+                    val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                    files.map { doc ->
+                        val target = File(dir, doc.fileName)
+                        target.writeBytes(doc.bytes)
+                        FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        reportFileUris = uris,
+                        reportSummary = context.getString(R.string.export_projects_summary_format, uris.size)
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isExporting = false, error = e.message ?: "Export failed") }
+            }
+        }
+    }
+
+    /** Generates one Excel file per selected project and sends each file sequentially to the PC over WiFi. */
+    fun sendSelectedProjectsToPc(context: Context) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isExporting = true,
+                    error = null,
+                    sendToPcState = SendToPcState.SEARCHING,
+                    sendToPcMessage = ""
+                )
+            }
+            try {
+                val files = buildSelectedProjectExcels(context)
+                val pairedPc = priceTagPairingManager.getPairedPc()
+                val pc = pairedPc?.toPcInfo() ?: run {
+                    val pcs = LocalFileServer.discoverPcs()
+                    if (pcs.isEmpty()) {
+                        _uiState.update { it.copy(isExporting = false, sendToPcState = SendToPcState.NOT_CONNECTED) }
+                        return@launch
+                    }
+                    pcs.first()
+                }
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        sendToPcState = SendToPcState.SENDING,
+                        sendToPcMessage = "Sending ${files.size} file(s) to ${pc.name}…"
+                    )
+                }
+                var sentCount = 0
+                for (doc in files) {
+                    LocalFileServer.sendXlsxToPc(pc, doc.fileName, doc.bytes, pairedPc?.deviceToken)
+                    sentCount++
+                    _uiState.update {
+                        it.copy(
+                            sendToPcMessage = context.getString(
+                                R.string.export_projects_sent_pc_format,
+                                sentCount,
+                                files.size,
+                                pc.name
+                            )
+                        )
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        sendToPcState = SendToPcState.SUCCESS,
+                        sendToPcMessage = context.getString(
+                            R.string.export_projects_sent_pc_format,
+                            sentCount,
+                            files.size,
+                            pc.name
+                        )
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isExporting = false,
+                        sendToPcState = SendToPcState.ERROR,
+                        sendToPcMessage = e.message ?: "Send failed"
+                    )
+                }
+            }
+        }
     }
 
     // ── Send to PC (WiFi) ──────────────────────────────────────────────────
