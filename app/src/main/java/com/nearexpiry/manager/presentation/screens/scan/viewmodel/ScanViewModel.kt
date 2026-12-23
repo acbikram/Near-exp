@@ -308,7 +308,7 @@ class ScanViewModel @Inject constructor(
         currentEntryManual = fromManual
         stopScanner()
 
-        // ── "22" embedded-weight barcode → parse item code + quantity ───────
+        // ── "20"–"29" embedded barcode → parse item code + qty digits ─────
         val embedded = EmbeddedBarcode.parse(barcode)
         if (embedded != null) {
             handleEmbeddedBarcode(embedded)
@@ -377,10 +377,11 @@ class ScanViewModel @Inject constructor(
     }
 
     /**
-     * Handles a parsed "22" embedded-weight barcode: looks the item code up in
-     * the catalog (same as a normal scan). If found, pre-fills name/unit/code
-     * and the barcode's quantity, then asks only for the expiry date. If the
-     * item code isn't in the catalog, warns the user and does not create it.
+     * Handles a parsed "20"–"29" embedded barcode: looks the item code up in
+     * the catalog (same as a normal scan). If found, resolves quantity using
+     * the catalog unit (XX.YYY for KGS/KG; whole number for PCS and other
+     * non-weight units). If quantity is 00000 (0), leaves [pendingEmbeddedQty]
+     * null so the user is prompted to enter quantity manually.
      */
     private fun handleEmbeddedBarcode(parsed: EmbeddedBarcode.Parsed) {
         // Reserve pendingBarcode synchronously before launching the lookup so
@@ -394,7 +395,7 @@ class ScanViewModel @Inject constructor(
                 pendingProductNameArabic = null,
                 pendingUnit = null,
                 pendingItemCode = null,
-                pendingEmbeddedQty = parsed.quantity,
+                pendingEmbeddedQty = null,
                 onlineLookupState = OnlineLookupState.IDLE,
                 onlineProductName = null,
                 onlineProductNameArabic = null
@@ -409,6 +410,9 @@ class ScanViewModel @Inject constructor(
             }
             // Embedded barcode item code is present in the catalog.
             if (!passesStockRecheckGate(product)) return@launch
+            // 00000 leaves pendingEmbeddedQty null so quantity is entered manually.
+            val resolvedQty = EmbeddedBarcode.resolveQuantity(parsed.rawQtyDigits, product.unit)
+                .takeIf { it > 0.0 }
             soundManager.playSingleBeep()
             vibrateSingle()
             _uiState.update {
@@ -416,7 +420,8 @@ class ScanViewModel @Inject constructor(
                     pendingProductName = product.name,
                     pendingProductNameArabic = product.nameArabic,
                     pendingUnit = product.unit,
-                    pendingItemCode = product.itemCode ?: parsed.itemCode
+                    pendingItemCode = product.itemCode ?: parsed.itemCode,
+                    pendingEmbeddedQty = resolvedQty
                 )
             }
             // Same item already in this project? Show existing-entry chooser.
