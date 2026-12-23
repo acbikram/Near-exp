@@ -75,11 +75,11 @@ class MultiProjectExportTest {
     fun companyReportBuilder_labelsFileNameAndTitleWithProjectName() {
         val months = setOf(CompanyReportBuilder.YearMonth(2027, 1), CompanyReportBuilder.YearMonth(2027, 2))
         assertEquals(
-            "Near_Expiry_Dairy_Aisle_1102_01,02 2027.xlsx",
+            "Near_Expiry_Dairy_Aisle_1102_01 & 02 2027.xlsx",
             CompanyReportBuilder.fileName("1102", months, "Dairy Aisle")
         )
         assertEquals(
-            "Near Expiry Form Branch 1 - Dairy Aisle (Month Of 01, 02 2027)",
+            "Near Expiry Form Branch 1 - Dairy Aisle (Month Of 01 & 02 2027)",
             CompanyReportBuilder.title("Branch 1", months, "Dairy Aisle")
         )
     }
