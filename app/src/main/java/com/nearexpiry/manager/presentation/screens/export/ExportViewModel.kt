@@ -29,6 +29,7 @@ import com.nearexpiry.manager.utils.RecheckExcelReader
 import com.nearexpiry.manager.utils.RecheckTemplateStore
 import com.nearexpiry.manager.utils.RecheckTemplateWorkbook
 import com.nearexpiry.manager.utils.StockProjectClassifier
+import com.nearexpiry.manager.utils.StockReportExcel
 import com.nearexpiry.manager.utils.DamageProjectClassifier
 import com.nearexpiry.manager.utils.DamageReportExcel
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -90,6 +91,30 @@ internal object MultiProjectExportHelper {
             index++
         }
     }
+
+    /** Maps scanned Stock items to the built-in 8-column StockReportExcel rows. */
+    fun buildStockRows(items: List<ExpiryItem>, arabic: Boolean = false): List<StockReportExcel.Row> =
+        items
+            .sortedBy { it.effectiveOrder }
+            .map { item ->
+                val posCode = item.itemCode?.takeIf { it.isNotBlank() } ?: item.barcode
+                val description = if (arabic) {
+                    item.productNameArabic?.takeIf { it.isNotBlank() }
+                        ?: item.productName?.takeIf { it.isNotBlank() }
+                        ?: ""
+                } else {
+                    item.productName?.takeIf { it.isNotBlank() } ?: ""
+                }
+                val uom = item.unit?.trim().orEmpty()
+                val quantity = if (item.quantity.isFinite()) item.quantity else 0.0
+                StockReportExcel.Row(
+                    posCode = posCode,
+                    description = description,
+                    uom = uom,
+                    quantity = quantity,
+                    highlightPosCode = description.isBlank() || uom.isBlank()
+                )
+            }
 }
 
 val EXPORT_UNIT_OPTIONS = listOf("PCS", "OFR", "CTN", "KGS")
@@ -128,6 +153,8 @@ class ExportViewModel @Inject constructor(
         val totalRecords: Int = 0,
         /** Every POS Code row in the selected Stock Recheck master workbook. */
         val stockTemplateRecordCount: Int = 0,
+        /** True when a Stock Recheck master workbook file is saved in the app. */
+        val hasStockTemplate: Boolean = false,
         val isExporting: Boolean = false,
         val error: String? = null,
         val success: Boolean = false,
@@ -256,12 +283,14 @@ class ExportViewModel @Inject constructor(
                     val isDamageMode = DamageProjectClassifier.isDamageProject(project?.name)
                     val isStockMode = !isDamageMode && StockProjectClassifier.isStockProject(project?.isStockMode == true, project?.name)
                     val templateCount = if (isStockMode) recheckCodeStore.templateOrderedRows().size else 0
+                    val hasTemplate = if (isStockMode) recheckTemplateStore.hasTemplate() else false
                     _uiState.update {
                         it.copy(
                             projectName = project?.name ?: "",
                             isStockMode = isStockMode,
                             isDamageMode = isDamageMode,
-                            stockTemplateRecordCount = templateCount
+                            stockTemplateRecordCount = templateCount,
+                            hasStockTemplate = hasTemplate
                         )
                     }
                 }
@@ -324,7 +353,13 @@ class ExportViewModel @Inject constructor(
             recheckCodeStore.observeOrderedRows().collect {
                 if (_uiState.value.isStockMode) {
                     val count = recheckCodeStore.templateOrderedRows().size
-                    _uiState.update { state -> state.copy(stockTemplateRecordCount = count) }
+                    val hasTemplate = recheckTemplateStore.hasTemplate()
+                    _uiState.update { state ->
+                        state.copy(
+                            stockTemplateRecordCount = count,
+                            hasStockTemplate = hasTemplate
+                        )
+                    }
                 }
             }
         }
@@ -586,8 +621,16 @@ class ExportViewModel @Inject constructor(
      * Stock Recheck exports always use the reference workbook's filename,
      * based on the date of the first scanned item in the active project.
      */
-    fun buildStockReportFilename(): String =
-        "Recheck ${stockReportDateLabel(_uiState.value.allItems)}.xlsx"
+    fun buildStockReportFilename(): String {
+        val state = _uiState.value
+        val dateLabel = stockReportDateLabel(state.allItems)
+        return if (state.hasStockTemplate) {
+            "Recheck $dateLabel.xlsx"
+        } else {
+            val stem = MultiProjectExportHelper.sanitizeFileStem(state.projectName, "Stock_Check")
+            "${stem}_$dateLabel.xlsx"
+        }
+    }
 
     fun buildDamageReportFilename(): String {
         val safeName = _uiState.value.projectName.ifBlank { "Damage" }
@@ -707,18 +750,39 @@ class ExportViewModel @Inject constructor(
     private data class StockTemplateExport(
         val workbook: ByteArray,
         val templateRowCount: Int,
-        val dateLabel: String
+        val dateLabel: String,
+        val usedTemplate: Boolean
     )
 
     /**
-     * Updates the preserved workbook directly. Every template row remains in
-     * its original position and retains its formatting; unscanned rows receive
-     * physical quantity zero and Total Stock is recalculated with its existing
-     * Damage & Expiry quantity.
+     * Updates the preserved Recheck workbook when one is selected. When no
+     * Recheck template file is saved, falls back to the built-in 8-column
+     * [StockReportExcel] format using the project's scanned items.
      */
-    private suspend fun buildStockTemplateExport(items: List<ExpiryItem>): StockTemplateExport {
+    private suspend fun buildStockTemplateExport(
+        items: List<ExpiryItem>,
+        projectName: String
+    ): StockTemplateExport {
+        val dateLabel = stockReportDateLabel(items)
         val template = recheckTemplateStore.read()
-            ?: error("Select the Stock Recheck File (Excel) first.")
+        if (template == null) {
+            val rows = MultiProjectExportHelper.buildStockRows(items, arabic = LanguageManager.isArabic())
+            check(rows.isNotEmpty()) {
+                "No scanned items to export."
+            }
+            val title = projectName.trim().ifEmpty { "Stock Check" }
+            val workbook = withContext(Dispatchers.Default) {
+                ByteArrayOutputStream().also { out ->
+                    StockReportExcel.write(out, rows, title = title, sheetName = title)
+                }.toByteArray()
+            }
+            return StockTemplateExport(
+                workbook = workbook,
+                templateRowCount = rows.size,
+                dateLabel = dateLabel,
+                usedTemplate = false
+            )
+        }
         val templateRows = withContext(Dispatchers.Default) {
             RecheckExcelReader.readRows(template)
         }
@@ -733,11 +797,12 @@ class ExportViewModel @Inject constructor(
         return StockTemplateExport(
             workbook = workbook,
             templateRowCount = templateRows.size,
-            dateLabel = stockReportDateLabel(items)
+            dateLabel = dateLabel,
+            usedTemplate = true
         )
     }
 
-    /** Generates a shareable or Send-to-PC copy of the preserved Stock template. */
+    /** Generates a shareable or Send-to-PC copy of the Stock report (template or built-in fallback). */
     fun generateStockReport(context: Context, sendToPc: Boolean = false) {
         viewModelScope.launch {
             val state = _uiState.value
@@ -747,21 +812,32 @@ class ExportViewModel @Inject constructor(
             }
             _uiState.update { it.copy(isExporting = true, error = null, reportFileUri = null) }
             try {
-                val export = buildStockTemplateExport(state.allItems)
+                val export = buildStockTemplateExport(state.allItems, state.projectName)
+                val fileName = if (export.usedTemplate) {
+                    "Recheck ${export.dateLabel}.xlsx"
+                } else {
+                    val stem = MultiProjectExportHelper.sanitizeFileStem(state.projectName, "Stock_Check")
+                    "${stem}_${export.dateLabel}.xlsx"
+                }
                 val file = withContext(Dispatchers.IO) {
                     val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-                    File(dir, "Recheck ${export.dateLabel}.xlsx").also { report ->
+                    File(dir, fileName).also { report ->
                         report.writeBytes(export.workbook)
                     }
                 }
                 val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                val summary = if (export.usedTemplate) {
+                    "${export.templateRowCount} template items · Recheck on ${export.dateLabel}"
+                } else {
+                    "${export.templateRowCount} items · Stock Check on ${export.dateLabel}"
+                }
                 _uiState.update {
                     it.copy(
                         isExporting = false,
                         reportFileUri = if (sendToPc) null else uri,
                         reportFilePath = file.absolutePath,
                         reportFileName = file.name,
-                        reportSummary = "${export.templateRowCount} template items · Recheck on ${export.dateLabel}"
+                        reportSummary = summary
                     )
                 }
                 if (sendToPc) sendReportToPc()
@@ -771,7 +847,7 @@ class ExportViewModel @Inject constructor(
         }
     }
 
-    /** Writes the updated master workbook directly to the user-selected Save location. */
+    /** Writes the Stock workbook directly to the user-selected Save location. */
     fun exportStockReportToUri(context: Context, uri: Uri) {
         viewModelScope.launch {
             val state = _uiState.value
@@ -781,7 +857,7 @@ class ExportViewModel @Inject constructor(
             }
             _uiState.update { it.copy(isExporting = true, error = null, success = false) }
             try {
-                val export = buildStockTemplateExport(state.allItems)
+                val export = buildStockTemplateExport(state.allItems, state.projectName)
                 withContext(Dispatchers.IO) {
                     context.contentResolver.openOutputStream(uri)?.use { output ->
                         output.write(export.workbook)
@@ -1028,16 +1104,21 @@ class ExportViewModel @Inject constructor(
             name = branchName
         )
 
+        val hasStockTemplate = if (state.isStockMode) recheckTemplateStore.hasTemplate() else false
+
         for (project in selectedProjects) {
             val items = withContext(Dispatchers.IO) { repository.getItemsOnce(project.id) }
             val stem = MultiProjectExportHelper.sanitizeFileStem(project.name, "Project")
             when {
                 state.isStockMode -> {
-                    val export = buildStockTemplateExport(items)
-                    val fileName = MultiProjectExportHelper.uniqueFileName(
-                        "${stem}_Recheck_${export.dateLabel}.xlsx",
-                        usedNames
-                    )
+                    if (!hasStockTemplate && items.isEmpty()) continue
+                    val export = buildStockTemplateExport(items, project.name)
+                    val baseName = if (export.usedTemplate) {
+                        "${stem}_Recheck_${export.dateLabel}.xlsx"
+                    } else {
+                        "${stem}_${export.dateLabel}.xlsx"
+                    }
+                    val fileName = MultiProjectExportHelper.uniqueFileName(baseName, usedNames)
                     results += GeneratedProjectExcel(fileName, export.workbook)
                 }
                 state.isDamageMode -> {
