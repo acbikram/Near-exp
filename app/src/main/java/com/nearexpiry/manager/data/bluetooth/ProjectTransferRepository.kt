@@ -20,10 +20,31 @@ class ProjectTransferRepository @Inject constructor(
         ).also { it.validate().getOrThrow() }
     }
 
+    suspend fun exportProjects(projectIds: List<Long>): List<ProjectTransferModel> =
+        projectIds.mapNotNull { exportProject(it) }
+
     /** Imports as a separate project so receiving data can never overwrite inventory. */
     suspend fun importAsNewProject(model: ProjectTransferModel): Long = database.withTransaction {
+        insertProjectSnapshot(model).first
+    }
+
+    /** Imports one or more received projects in a single transaction with unique names. */
+    suspend fun importAllAsNewProjects(models: List<ProjectTransferModel>): List<String> =
+        database.withTransaction {
+            val existingNames = database.projectDao().getAllProjectsOnce().map { it.name }.toMutableSet()
+            models.map { model ->
+                val (_, importedName) = insertProjectSnapshot(model, existingNames)
+                existingNames.add(importedName)
+                importedName
+            }
+        }
+
+    private suspend fun insertProjectSnapshot(
+        model: ProjectTransferModel,
+        knownNames: Set<String>? = null
+    ): Pair<Long, String> {
         model.validate().getOrThrow()
-        val existingNames = database.projectDao().getAllProjectsOnce().map { it.name }.toSet()
+        val existingNames = knownNames ?: database.projectDao().getAllProjectsOnce().map { it.name }.toSet()
         val baseName = model.project.name.trim().ifEmpty { "Bluetooth Project" }
         val name = uniqueName(baseName, existingNames)
         val projectId = database.projectDao().insert(
@@ -38,7 +59,7 @@ class ProjectTransferRepository @Inject constructor(
         model.items.forEach { item ->
             database.expiryItemDao().insert(item.toEntity(projectId))
         }
-        projectId
+        return projectId to name
     }
 
     private fun uniqueName(base: String, existing: Set<String>): String {

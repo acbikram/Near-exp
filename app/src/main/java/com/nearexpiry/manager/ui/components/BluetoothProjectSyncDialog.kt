@@ -30,6 +30,7 @@ fun BluetoothProjectSyncDialog(
     isBusy: Boolean,
     statusMessage: String?,
     isError: Boolean = true,
+    selectedProjectCount: Int? = null,
     onDismiss: () -> Unit,
     onCancelTransfer: () -> Unit,
     onRefresh: () -> Unit,
@@ -42,7 +43,11 @@ fun BluetoothProjectSyncDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = stringResource(R.string.bluetooth_sync_project_format, projectName),
+                    text = if (selectedProjectCount != null) {
+                        stringResource(R.string.bluetooth_sync_projects_count_format, selectedProjectCount)
+                    } else {
+                        stringResource(R.string.bluetooth_sync_project_format, projectName)
+                    },
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Text(
@@ -90,7 +95,13 @@ fun BluetoothProjectSyncDialog(
                 if (isBusy) {
                     Row(modifier = Modifier.fillMaxWidth()) {
                         CircularProgressIndicator(modifier = Modifier.padding(end = 8.dp))
-                        Text(stringResource(R.string.bluetooth_sync_working))
+                        Text(
+                            if (selectedProjectCount != null && selectedProjectCount > 1) {
+                                stringResource(R.string.bluetooth_sync_working_batch)
+                            } else {
+                                stringResource(R.string.bluetooth_sync_working)
+                            }
+                        )
                     }
                 }
                 statusMessage?.let {

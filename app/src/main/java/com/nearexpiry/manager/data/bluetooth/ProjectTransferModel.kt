@@ -98,3 +98,25 @@ fun ProjectTransferModel.validate(): Result<ProjectTransferModel> = runCatching 
     require(items.all { it.quantity.isFinite() && it.quantity > 0.0 }) { "Invalid item quantity" }
     this
 }
+
+/** Wire-safe batch envelope for sending multiple selected projects in one Bluetooth transfer. */
+@Serializable
+data class ProjectBatchTransferModel(
+    val protocol: String = PROTOCOL,
+    val version: Int = VERSION,
+    val projects: List<ProjectTransferModel>,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    companion object {
+        const val PROTOCOL = "near-expiry-project-batch-sync"
+        const val VERSION = 1
+    }
+}
+
+fun ProjectBatchTransferModel.validate(): Result<ProjectBatchTransferModel> = runCatching {
+    require(protocol == ProjectBatchTransferModel.PROTOCOL) { "Unsupported project-batch protocol" }
+    require(version == ProjectBatchTransferModel.VERSION) { "Unsupported project-batch version" }
+    require(projects.isNotEmpty()) { "No projects in transfer" }
+    projects.forEach { it.validate().getOrThrow() }
+    this
+}
