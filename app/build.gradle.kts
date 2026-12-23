@@ -15,8 +15,8 @@ android {
         applicationId = "com.nearexpiry.manager"
         minSdk = 29
         targetSdk = 35
-        versionCode = 169
-        versionName = "3.58"
+        versionCode = 170
+        versionName = "3.59"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
